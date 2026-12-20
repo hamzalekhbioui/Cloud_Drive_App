@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'reac
 import Icon from '../components/Icon'
 import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
-import { getSubscription, type Subscription } from '../api/subscriptions'
+import { getSubscription } from '../api/subscriptions'
 
 const NAV = [
   { to: '/', label: 'Dashboard', icon: 'home' as const, end: true },
@@ -15,7 +15,6 @@ const NAV = [
 
 const NAV_WORKSPACE = [
   { to: '/analytics', label: 'Storage analytics', icon: 'chart' as const },
-  { to: '/pricing', label: 'Plans & pricing', icon: 'tag' as const },
   { to: '/trash', label: 'Trash', icon: 'trash' as const },
   { to: '/settings', label: 'Settings', icon: 'settings' as const },
 ]
@@ -29,14 +28,10 @@ export default function AppShell() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileNav, setMobileNav] = useState(false)
   const [searchValue, setSearchValue] = useState(() => searchParams.get('q') ?? '')
-  const [subscription, setSubscription] = useState<Subscription | null>(null)
 
+  // The backend creates a new user's Free plan record (storage and usage limits) on this request.
   useEffect(() => {
-    if (!user) {
-      setSubscription(null)
-      return
-    }
-    getSubscription().then(({ data }) => setSubscription(data)).catch(() => setSubscription(null))
+    if (user) getSubscription().catch(() => undefined)
   }, [user])
 
   const handleLogout = () => {
@@ -61,7 +56,7 @@ export default function AppShell() {
     const map: Record<string, string> = {
       files: 'All files', shared: 'Shared with me', starred: 'Starred',
       analytics: 'Storage analytics', trash: 'Trash', settings: 'Settings',
-      teams: 'Teams', pricing: 'Plans & pricing',
+      teams: 'Teams',
     }
     return ['Home', map[segment] || segment]
   })()
@@ -162,11 +157,6 @@ export default function AppShell() {
           </div>
           <style>{`.mobile-menu{display:none} @media (max-width: 820px){ .mobile-menu{ display: grid !important; } }`}</style>
         </header>
-        {subscription?.status === 'PAST_DUE' && (
-          <div style={{ margin: '12px 20px 0', padding: '11px 14px', borderRadius: 10, background: 'color-mix(in oklab, var(--danger) 12%, var(--surface))', color: 'var(--danger)', border: '1px solid color-mix(in oklab, var(--danger) 30%, transparent)', fontSize: 13 }}>
-            <strong>Payment action needed:</strong> Your subscription is past due. Update your payment method in <button type="button" onClick={() => navigate('/settings')} style={{ border: 0, background: 'none', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', padding: 0 }}>Settings → Billing</button>.
-          </div>
-        )}
         <div className="page">
           <Outlet />
           <footer className="page-footer">

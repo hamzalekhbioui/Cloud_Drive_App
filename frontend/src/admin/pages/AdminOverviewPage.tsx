@@ -72,7 +72,7 @@ export default function AdminOverviewPage() {
             <Kpi label="Storage used" value={formatBytes(overview.bytesStored)} />
             <Kpi label="Active shares" value={overview.activeShares.toLocaleString()} detail={`${overview.publicShares} public · ${overview.privateShares} private`} />
             <Kpi label="Teams" value={overview.teams.toLocaleString()} />
-            <Kpi label="MRR" value={`$${(overview.mrrCents / 100).toFixed(2)}`} detail={`${overview.activeSubscriptions.reduce((sum, plan) => sum + plan.count, 0)} active subscriptions`} />
+            <Kpi label="Active plans" value={overview.activeSubscriptions.reduce((sum, plan) => sum + plan.count, 0).toLocaleString()} />
           </div>
           <div className="an-grid">
             <AdminGrowthChart data={growth} />

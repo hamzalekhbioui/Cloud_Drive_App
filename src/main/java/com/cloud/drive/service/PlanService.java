@@ -4,9 +4,6 @@ import com.cloud.drive.dto.plan.PlanResponse;
 import com.cloud.drive.exception.ApiException;
 import com.cloud.drive.model.Plan;
 import com.cloud.drive.repository.PlanRepository;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,27 +14,9 @@ import java.util.List;
 public class PlanService {
 
     private final PlanRepository planRepository;
-    private final String freeStripePriceId;
-    private final String proStripePriceId;
-    private final String businessStripePriceId;
 
-    public PlanService(
-            PlanRepository planRepository,
-            @Value("${stripe.price-id.free:}") String freeStripePriceId,
-            @Value("${stripe.price-id.pro:}") String proStripePriceId,
-            @Value("${stripe.price-id.business:}") String businessStripePriceId) {
+    public PlanService(PlanRepository planRepository) {
         this.planRepository = planRepository;
-        this.freeStripePriceId = freeStripePriceId;
-        this.proStripePriceId = proStripePriceId;
-        this.businessStripePriceId = businessStripePriceId;
-    }
-
-    @EventListener(ApplicationReadyEvent.class)
-    @Transactional
-    public void applyConfiguredStripePriceIds() {
-        updateStripePriceId("FREE", freeStripePriceId);
-        updateStripePriceId("PRO", proStripePriceId);
-        updateStripePriceId("BUSINESS", businessStripePriceId);
     }
 
     @Transactional(readOnly = true)
@@ -52,20 +31,6 @@ public class PlanService {
                 .orElseThrow(() -> new ApiException("Plan not found: " + slug, HttpStatus.INTERNAL_SERVER_ERROR));
     }
 
-    private void updateStripePriceId(String slug, String configuredId) {
-        if (!isUsableStripePriceId(configuredId)) return;
-        planRepository.findBySlug(slug).ifPresent(plan -> {
-            plan.setStripePriceId(configuredId);
-            planRepository.save(plan);
-        });
-    }
-
-    private boolean isUsableStripePriceId(String value) {
-        return value != null
-                && !value.isBlank()
-                && !"price_replace_me".equalsIgnoreCase(value.trim());
-    }
-
     private PlanResponse toResponse(Plan plan) {
         PlanResponse response = new PlanResponse();
         response.setName(plan.getName());
@@ -76,9 +41,6 @@ public class PlanService {
         response.setMaxTeamMembers(plan.getMaxTeamMembers());
         response.setAiQueriesPerMonth(plan.getAiQueriesPerMonth());
         response.setRateLimitPerMinute(plan.getRateLimitPerMinute());
-        response.setPriceCents(plan.getPriceCents());
-        response.setCurrency(plan.getCurrency());
-        response.setBillingInterval(plan.getBillingInterval());
         return response;
     }
 }

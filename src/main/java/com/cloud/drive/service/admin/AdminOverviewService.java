@@ -17,7 +17,6 @@ public class AdminOverviewService {
     private final FileRepository fileRepository;
     private final FileShareRepository fileShareRepository;
     private final SubscriptionRepository subscriptionRepository;
-    private final PaymentRepository paymentRepository;
     private final FileAiProcessingRepository aiProcessingRepository;
     private final TeamRepository teamRepository;
 
@@ -25,14 +24,12 @@ public class AdminOverviewService {
                                 FileRepository fileRepository,
                                 FileShareRepository fileShareRepository,
                                 SubscriptionRepository subscriptionRepository,
-                                PaymentRepository paymentRepository,
                                 FileAiProcessingRepository aiProcessingRepository,
                                 TeamRepository teamRepository) {
         this.userRepository = userRepository;
         this.fileRepository = fileRepository;
         this.fileShareRepository = fileShareRepository;
         this.subscriptionRepository = subscriptionRepository;
-        this.paymentRepository = paymentRepository;
         this.aiProcessingRepository = aiProcessingRepository;
         this.teamRepository = teamRepository;
     }
@@ -59,7 +56,7 @@ public class AdminOverviewService {
         return new AdminOverviewDto(
                 totalUsers, activeUsers, disabledUsers, totalFiles, trashedFiles,
                 bytesStored, activeShares, publicShares, privateShares, teamRepository.count(),
-                plans, number(paymentRepository.sumSuccessfulAmountCents()), ai);
+                plans, ai);
     }
 
     @Transactional(readOnly = true)

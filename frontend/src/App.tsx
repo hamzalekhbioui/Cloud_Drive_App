@@ -20,7 +20,6 @@ const TrashPage = lazy(() => import('./pages/TrashPage'))
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 const TeamsPage = lazy(() => import('./pages/TeamsPage'))
-const PricingPage = lazy(() => import('./pages/PricingPage'))
 const PublicSharePage = lazy(() => import('./pages/PublicSharePage'))
 const AdminLoginPage = lazy(() => import('./admin/pages/AdminLoginPage'))
 const AdminOverviewPage = lazy(() => import('./admin/pages/AdminOverviewPage'))
@@ -28,7 +27,6 @@ const AdminFilesPage = lazy(() => import('./admin/pages/AdminFilesPage'))
 const AdminSharesPage = lazy(() => import('./admin/pages/AdminSharesPage'))
 const AdminTeamsPage = lazy(() => import('./admin/pages/AdminTeamsPage'))
 const AdminBillingPage = lazy(() => import('./admin/pages/AdminBillingPage'))
-const AdminWebhooksPage = lazy(() => import('./admin/pages/AdminWebhooksPage'))
 const AdminAuditPage = lazy(() => import('./admin/pages/AdminAuditPage'))
 
 function RouteMeta() {
@@ -44,7 +42,6 @@ function RouteMeta() {
     if (pathname.startsWith('/analytics')) return 'Analytics | Vault'
     if (pathname.startsWith('/settings')) return 'Settings | Vault'
     if (pathname.startsWith('/teams')) return 'Teams | Vault'
-    if (pathname.startsWith('/pricing')) return 'Pricing | Vault'
     if (pathname === '/admin/login') return 'Admin Sign In | Vault'
     if (pathname.startsWith('/admin')) return 'Admin | Vault'
     return 'Vault'
@@ -123,7 +120,6 @@ export default function App() {
                   <Route path="/analytics" element={<AnalyticsPage />} />
                   <Route path="/settings" element={<SettingsPage />} />
                   <Route path="/teams" element={<TeamsPage />} />
-                  <Route path="/pricing" element={<PricingPage />} />
                 </Route>
                 <Route
                   element={
@@ -137,8 +133,7 @@ export default function App() {
                   <Route path="/admin/files" element={<AdminFilesPage />} />
                   <Route path="/admin/shares" element={<AdminSharesPage />} />
                   <Route path="/admin/teams" element={<AdminTeamsPage />} />
-                  <Route path="/admin/billing" element={<AdminBillingPage />} />
-                  <Route path="/admin/webhooks" element={<AdminWebhooksPage />} />
+                  <Route path="/admin/plans" element={<AdminBillingPage />} />
                   <Route path="/admin/audit" element={<AdminAuditPage />} />
                   <Route path="/admin/settings" element={<AdminOverviewPage />} />
                   <Route path="/admin/*" element={<AdminOverviewPage />} />

@@ -44,9 +44,6 @@ public class Plan {
     @Column(name = "billing_interval", nullable = false)
     private String billingInterval = "MONTH";
 
-    @Column(name = "stripe_price_id")
-    private String stripePriceId;
-
     @Column(nullable = false)
     private boolean active = true;
 
@@ -91,8 +88,6 @@ public class Plan {
     public String getBillingInterval() { return billingInterval; }
     public void setBillingInterval(String billingInterval) { this.billingInterval = billingInterval; }
 
-    public String getStripePriceId() { return stripePriceId; }
-    public void setStripePriceId(String stripePriceId) { this.stripePriceId = stripePriceId; }
 
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }

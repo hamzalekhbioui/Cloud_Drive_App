@@ -43,7 +43,7 @@ public class TeamService {
     public TeamResponse createTeam(String ownerEmail, CreateTeamRequest req) {
         int maxTeams = subscriptionService == null ? -1 : subscriptionService.getPlanForUser(ownerEmail).getMaxTeams();
         if (maxTeams >= 0 && teamRepo.findByOwnerEmail(ownerEmail).size() >= maxTeams) {
-            throw new ApiException("Your plan does not allow another team. Upgrade to create more teams.",
+            throw new ApiException("Your plan does not allow another team.",
                     HttpStatus.PAYMENT_REQUIRED);
         }
         Team team = new Team();
@@ -105,7 +105,7 @@ public class TeamService {
         if (maxMembers >= 0 && memberRepo.findByTeamId(teamId).stream()
                 .filter(member -> "ACTIVE".equals(member.getStatus()) || "PENDING".equals(member.getStatus()))
                 .count() >= maxMembers) {
-            throw new ApiException("This team has reached your plan's member limit. Upgrade to add more members.",
+            throw new ApiException("This team has reached your plan's member limit.",
                     HttpStatus.PAYMENT_REQUIRED);
         }
         TeamMember member = new TeamMember();

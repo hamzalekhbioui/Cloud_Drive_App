@@ -36,83 +36,6 @@ public class SubscriptionService {
         return toResponse(sub, userEmail);
     }
 
-    /**
-     * Applies the authoritative subscription state received from Stripe.
-     * All webhook handlers should use this method rather than mutating fields directly.
-     */
-    @Transactional
-    public Subscription applyStripeState(String stripeSubscriptionId,
-                                         SubscriptionStatus status,
-                                         LocalDateTime periodStart,
-                                         LocalDateTime periodEnd,
-                                         boolean cancelAtPeriodEnd) {
-        Subscription subscription = subRepo.findForUpdateByStripeSubscriptionId(stripeSubscriptionId)
-                .orElseThrow(() -> new ApiException("Subscription not found", HttpStatus.NOT_FOUND));
-        subscription.applyStripeState(status, periodStart, periodEnd, cancelAtPeriodEnd);
-        return subRepo.save(subscription);
-    }
-
-    @Transactional
-    public Subscription scheduleCancellation(String userEmail) {
-        Subscription subscription = findForUpdate(userEmail);
-        subscription.scheduleCancellation();
-        return subRepo.save(subscription);
-    }
-
-    @Transactional
-    public Subscription reactivate(String userEmail) {
-        Subscription subscription = findForUpdate(userEmail);
-        subscription.undoScheduledCancellation();
-        return subRepo.save(subscription);
-    }
-
-    @Transactional
-    public Subscription cancelImmediately(String userEmail, LocalDateTime endedAt) {
-        Subscription subscription = findForUpdate(userEmail);
-        subscription.cancelNow(endedAt);
-        return subRepo.save(subscription);
-    }
-
-    @Transactional
-    public Subscription renew(String userEmail, LocalDateTime periodStart, LocalDateTime periodEnd) {
-        Subscription subscription = findForUpdate(userEmail);
-        subscription.renew(periodStart, periodEnd);
-        return subRepo.save(subscription);
-    }
-
-    @Transactional
-    public Subscription expire(String userEmail) {
-        Subscription subscription = findForUpdate(userEmail);
-        subscription.expireAtPeriodEnd();
-        return subRepo.save(subscription);
-    }
-
-    @Transactional
-    public Subscription changePlan(String userEmail, Plan targetPlan, LocalDateTime periodStart,
-                                   LocalDateTime periodEnd, boolean cancelAtPeriodEnd) {
-        Subscription subscription = findForUpdate(userEmail);
-        validateStorageFitsPlan(subscription, targetPlan.getSlug());
-        subscription.setPlanRecord(targetPlan);
-        subscription.applyStripeState(SubscriptionStatus.ACTIVE, periodStart, periodEnd, cancelAtPeriodEnd);
-        return subRepo.save(subscription);
-    }
-
-    /**
-     * Validates that a subscription can move to a target plan without losing
-     * access to files that are already stored.
-     *
-     * <p>Payment-backed plan changes should call this guard before applying a
-     * downgrade. Plan mutation is intentionally not exposed by this service.</p>
-     */
-    public void validateStorageFitsPlan(Subscription current, String targetPlan) {
-        Plan target = findPlanForCompatibility(targetPlan);
-        if (current.getUsedBytes() > target.getStorageLimitBytes()) {
-            throw new ApiException(
-                    "Cannot downgrade: current storage usage exceeds the " + targetPlan + " plan limit.",
-                    HttpStatus.CONFLICT);
-        }
-    }
-
     // ── atomic quota operations ─────────────────────────────────────────────
 
     /**
@@ -131,7 +54,7 @@ public class SubscriptionService {
         long currentUsed = sub.getUsedBytes();
         if (currentUsed + additionalBytes > limit) {
             throw new ApiException(
-                    "Storage quota exceeded for the " + plan.getSlug() + " plan. Upgrade to upload more files.",
+                    "Storage quota exceeded for the " + plan.getSlug() + " plan. Permanently delete some files to free up space.",
                     HttpStatus.PAYMENT_REQUIRED);
         }
         sub.reserve(additionalBytes);
@@ -152,7 +75,7 @@ public class SubscriptionService {
         Plan plan = resolvePlan(sub);
         if (sub.getUsedBytes() + declaredBytes > plan.getStorageLimitBytes()) {
             throw new ApiException(
-                    "Storage quota exceeded for the " + plan.getSlug() + " plan. Upgrade to upload more files.",
+                    "Storage quota exceeded for the " + plan.getSlug() + " plan. Permanently delete some files to free up space.",
                     HttpStatus.PAYMENT_REQUIRED);
         }
         sub.reserve(declaredBytes);
@@ -250,10 +173,5 @@ public class SubscriptionService {
     private Plan findPlanForCompatibility(String slug) {
         return planRepo.findBySlug(slug.toUpperCase())
                 .orElseThrow(() -> new ApiException("Plan not found: " + slug, HttpStatus.INTERNAL_SERVER_ERROR));
-    }
-
-    private Subscription findForUpdate(String userEmail) {
-        return subRepo.findForUpdate(userEmail)
-                .orElseThrow(() -> new ApiException("Subscription not found", HttpStatus.NOT_FOUND));
     }
 }

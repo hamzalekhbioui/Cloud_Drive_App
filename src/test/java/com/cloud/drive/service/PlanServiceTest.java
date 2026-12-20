@@ -24,7 +24,7 @@ class PlanServiceTest {
         plan.setSlug("PRO");
         plan.setActive(true);
         when(planRepository.findBySlug("PRO")).thenReturn(Optional.of(plan));
-        PlanService service = new PlanService(planRepository, "", "", "");
+        PlanService service = new PlanService(planRepository);
 
         assertThat(service.getRequiredPlan("pro")).isSameAs(plan);
         plan.setActive(false);

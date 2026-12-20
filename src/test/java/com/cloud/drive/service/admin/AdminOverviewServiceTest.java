@@ -21,7 +21,6 @@ class AdminOverviewServiceTest {
     @Mock private FileRepository fileRepository;
     @Mock private FileShareRepository fileShareRepository;
     @Mock private SubscriptionRepository subscriptionRepository;
-    @Mock private PaymentRepository paymentRepository;
     @Mock private FileAiProcessingRepository aiProcessingRepository;
     @Mock private TeamRepository teamRepository;
 
@@ -41,7 +40,6 @@ class AdminOverviewServiceTest {
         when(teamRepository.count()).thenReturn(4L);
         when(subscriptionRepository.countActiveByPlan()).thenReturn(List.of(
                 new Object[]{"PRO", 7L}, new Object[]{"FREE", 3L}));
-        when(paymentRepository.sumSuccessfulAmountCents()).thenReturn(1599L);
         when(aiProcessingRepository.countByStatusGrouped()).thenReturn(List.of(
                 new Object[]{"COMPLETED", 8L}, new Object[]{"PENDING", 1L}));
 
@@ -52,7 +50,6 @@ class AdminOverviewServiceTest {
         assertThat(overview.getTrashedFiles()).isEqualTo(3);
         assertThat(overview.getBytesStored()).isEqualTo(4096);
         assertThat(overview.getActiveSubscriptions()).extracting("plan").containsExactly("PRO", "FREE");
-        assertThat(overview.getMrrCents()).isEqualTo(1599);
         assertThat(overview.getAiProcessing()).extracting("status").containsExactly("COMPLETED", "PENDING");
     }
 
@@ -60,7 +57,6 @@ class AdminOverviewServiceTest {
     void emptyDatabase_returnsZeroMetricsAndEmptyCollections() {
         when(subscriptionRepository.countActiveByPlan()).thenReturn(List.of());
         when(aiProcessingRepository.countByStatusGrouped()).thenReturn(List.of());
-        when(paymentRepository.sumSuccessfulAmountCents()).thenReturn(0L);
         when(fileRepository.sumSizeByActiveFiles()).thenReturn(0L);
 
         AdminOverviewDto overview = service.getOverview();

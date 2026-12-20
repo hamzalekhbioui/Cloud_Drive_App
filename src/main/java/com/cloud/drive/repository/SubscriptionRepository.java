@@ -49,10 +49,6 @@ public interface SubscriptionRepository extends JpaRepository<Subscription, Long
     /** Normal read — no lock. */
     Optional<Subscription> findByUserEmail(String userEmail);
 
-    Optional<Subscription> findByStripeSubscriptionId(String stripeSubscriptionId);
-
-    Optional<Subscription> findByStripeCustomerId(String stripeCustomerId);
-
     @Query("SELECT s.plan, COUNT(s) FROM Subscription s WHERE s.status IN (com.cloud.drive.model.SubscriptionStatus.ACTIVE, com.cloud.drive.model.SubscriptionStatus.TRIALING) GROUP BY s.plan ORDER BY s.plan")
     List<Object[]> countActiveByPlan();
 
@@ -64,13 +60,4 @@ public interface SubscriptionRepository extends JpaRepository<Subscription, Long
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT s FROM Subscription s WHERE s.userEmail = :email")
     Optional<Subscription> findForUpdate(@Param("email") String email);
-
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT s FROM Subscription s WHERE s.stripeCustomerId = :customerId")
-    Optional<Subscription> findForUpdateByStripeCustomerId(@Param("customerId") String customerId);
-
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT s FROM Subscription s WHERE s.stripeSubscriptionId = :stripeSubscriptionId")
-    Optional<Subscription> findForUpdateByStripeSubscriptionId(
-            @Param("stripeSubscriptionId") String stripeSubscriptionId);
 }

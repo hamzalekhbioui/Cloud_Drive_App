@@ -20,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Per-user (or per-IP for guests) rate limiter.
- * Limits are refreshed every 5 minutes so plan upgrades take effect promptly.
+ * Limits are refreshed every 5 minutes so plan changes take effect promptly.
  *
  *   FREE      → 100 req / min
  *   PRO       → 500 req / min
@@ -45,11 +45,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
-        if ("/api/webhooks/stripe".equals(request.getRequestURI())) {
-            chain.doFilter(request, response);
-            return;
-        }
-
         String key = resolveKey(request);
         Bucket bucket = getOrRefresh(key);
 

@@ -43,7 +43,7 @@ public class UsageService {
                 .orElseGet(() -> newUsage(userEmail, periodStart, periodEnd));
         int limit = plan.getAiQueriesPerMonth();
         if (limit >= 0 && usage.getUsageCount() >= limit) {
-            throw new ApiException("Monthly AI query limit reached. Upgrade your plan to continue.",
+            throw new ApiException("Monthly AI query limit reached. It resets at the start of next month.",
                     HttpStatus.PAYMENT_REQUIRED);
         }
         usage.setUsageCount(usage.getUsageCount() + 1);

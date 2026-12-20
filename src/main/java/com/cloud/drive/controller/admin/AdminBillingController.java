@@ -35,17 +35,6 @@ public class AdminBillingController {
                 AdminPaging.bounded(pageable, Set.of("createdAt", "userEmail", "status", "plan"), "createdAt"));
     }
 
-    @GetMapping("/payments")
-    public Page<AdminPaymentDto> payments(
-            @RequestParam(required = false) String status,
-            @RequestParam(required = false) String plan,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate,
-            Pageable pageable) {
-        return billingService.listPayments(status, plan, startOf(fromDate), endOf(toDate),
-                AdminPaging.bounded(pageable, Set.of("createdAt", "userEmail", "status", "amount"), "createdAt"));
-    }
-
     @GetMapping("/usage")
     public Page<AdminUsageDto> usage(
             @RequestParam(required = false) String userEmail,

@@ -22,7 +22,6 @@ export interface AdminOverview {
   privateShares: number
   teams: number
   activeSubscriptions: AdminPlanCount[]
-  mrrCents: number
   aiProcessing: AdminStatusCount[]
 }
 

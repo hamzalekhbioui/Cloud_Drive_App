@@ -61,20 +61,7 @@ class SubscriptionServiceTest {
     }
 
     @Test
-    void validateStorageFitsPlan_throwsConflict_whenDowngradeWouldExceedNewLimit() {
-        Subscription current = subscription("BUSINESS");
-        current.setUsedBytes(5L * 1024 * 1024 * 1024 + 1);
-        when(planRepo.findBySlug("FREE")).thenReturn(Optional.of(plan("FREE", 5L * 1024 * 1024 * 1024)));
-
-        assertThatThrownBy(() -> subscriptionService.validateStorageFitsPlan(current, "FREE"))
-                .isInstanceOf(ApiException.class)
-                .hasFieldOrPropertyWithValue("status", HttpStatus.CONFLICT);
-
-        verify(subRepo, never()).save(any());
-    }
-
-    @Test
-    void getSubscription_autoProvisionsFreePlanWithoutStripeConfiguration() {
+    void getSubscription_autoProvisionsFreePlan() {
         Plan free = plan("FREE", 5L * 1024 * 1024 * 1024);
         when(subRepo.findByUserEmail(EMAIL)).thenReturn(java.util.Optional.empty());
         when(planRepo.findBySlug("FREE")).thenReturn(java.util.Optional.of(free));

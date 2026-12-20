@@ -16,15 +16,12 @@ vi.mock('../api/settings', () => ({
 vi.mock('../api/subscriptions', () => ({
   getSubscription: vi.fn(),
   getUsage: vi.fn(),
-  cancelSubscription: vi.fn(),
-  reactivateSubscription: vi.fn(),
-  createPortalSession: vi.fn(),
 }))
 
 import * as settingsApi from '../api/settings'
 import * as subscriptionsApi from '../api/subscriptions'
 
-describe('Settings billing', () => {
+describe('Settings usage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(settingsApi.getSettings).mockResolvedValue({
@@ -37,7 +34,7 @@ describe('Settings billing', () => {
     } as never)
     vi.mocked(subscriptionsApi.getSubscription).mockResolvedValue({
       data: {
-        plan: 'PRO', status: 'PAST_DUE', storageLimitBytes: 50_000, storageUsedBytes: 10_000,
+        plan: 'PRO', status: 'ACTIVE', storageLimitBytes: 50_000, storageUsedBytes: 10_000,
         usagePercent: 20, startDate: '2026-01-01T00:00:00', endDate: null,
         billingInterval: 'MONTH', currentPeriodStart: '2026-09-01T00:00:00',
         currentPeriodEnd: '2026-10-01T00:00:00', cancelAtPeriodEnd: true,
@@ -51,7 +48,7 @@ describe('Settings billing', () => {
     } as never)
   })
 
-  it('renders past-due state and billing usage', async () => {
+  it('shows the plan and its usage without any payment controls', async () => {
     render(
       <MemoryRouter>
         <AuthProvider>
@@ -59,57 +56,13 @@ describe('Settings billing', () => {
         </AuthProvider>
       </MemoryRouter>,
     )
-    await userEvent.click(await screen.findByRole('button', { name: 'Billing' }))
+    expect(await screen.findByRole('button', { name: 'Usage & limits' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Billing' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Usage & limits' }))
 
-    expect(await screen.findByText(/latest payment failed/i)).toBeInTheDocument()
-    expect(screen.getByText(/PRO · PAST DUE/i)).toBeInTheDocument()
+    expect(await screen.findByText('PRO')).toBeInTheDocument()
     expect(screen.getByText(/10 KB of 49 KB used/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Reactivate' })).toBeInTheDocument()
-  })
-
-  it('renders the authoritative renewal date for an active subscription', async () => {
-    vi.mocked(subscriptionsApi.getSubscription).mockResolvedValue({
-      data: {
-        plan: 'PRO', status: 'ACTIVE', storageLimitBytes: 50_000, storageUsedBytes: 10_000,
-        usagePercent: 20, startDate: '2026-01-01T00:00:00', endDate: null,
-        billingInterval: 'MONTH', currentPeriodStart: '2026-09-01T00:00:00',
-        currentPeriodEnd: '2026-10-01T00:00:00', cancelAtPeriodEnd: false,
-      },
-    } as never)
-
-    render(
-      <MemoryRouter>
-        <AuthProvider>
-          <ThemeProvider><SettingsPage /></ThemeProvider>
-        </AuthProvider>
-      </MemoryRouter>,
-    )
-    await userEvent.click(await screen.findByRole('button', { name: 'Billing' }))
-
-    expect(await screen.findByText('Renews on')).toBeInTheDocument()
-    expect(screen.getByText(/October 1, 2026/)).toBeInTheDocument()
-    expect(screen.getByText('Your subscription renews automatically')).toBeInTheDocument()
-  })
-
-  it('explains when Stripe has not supplied a renewal date yet', async () => {
-    vi.mocked(subscriptionsApi.getSubscription).mockResolvedValue({
-      data: {
-        plan: 'FREE', status: 'ACTIVE', storageLimitBytes: 5_000, storageUsedBytes: 0,
-        usagePercent: 0, startDate: '2026-01-01T00:00:00', endDate: null,
-        billingInterval: 'MONTH', currentPeriodStart: null,
-        currentPeriodEnd: null, cancelAtPeriodEnd: false,
-      },
-    } as never)
-
-    render(
-      <MemoryRouter>
-        <AuthProvider>
-          <ThemeProvider><SettingsPage /></ThemeProvider>
-        </AuthProvider>
-      </MemoryRouter>,
-    )
-    await userEvent.click(await screen.findByRole('button', { name: 'Billing' }))
-
-    expect(await screen.findByText(/Renewal date will appear after Stripe confirms/i)).toBeInTheDocument()
+    expect(screen.getByText('4 of 200 used')).toBeInTheDocument()
+    expect(screen.queryByText(/cancel|renew|payment/i)).not.toBeInTheDocument()
   })
 })

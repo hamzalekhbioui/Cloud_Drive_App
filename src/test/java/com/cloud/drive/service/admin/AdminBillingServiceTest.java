@@ -1,12 +1,9 @@
 package com.cloud.drive.service.admin;
 
 import com.cloud.drive.dto.admin.billing.AdminSubscriptionDto;
-import com.cloud.drive.dto.admin.billing.AdminWebhookEventDto;
 import com.cloud.drive.model.Plan;
 import com.cloud.drive.model.Subscription;
-import com.cloud.drive.model.WebhookEvent;
 import com.cloud.drive.repository.*;
-import com.cloud.drive.service.StripeWebhookService;
 import com.cloud.drive.security.admin.AdminPrincipal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -23,11 +20,8 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class AdminBillingServiceTest {
     @Mock private SubscriptionRepository subscriptionRepository;
-    @Mock private PaymentRepository paymentRepository;
     @Mock private UsageTrackingRepository usageRepository;
-    @Mock private WebhookEventRepository webhookRepository;
     @Mock private PlanRepository planRepository;
-    @Mock private StripeWebhookService stripeWebhookService;
     @Mock private AdminAuditService auditService;
 
     @InjectMocks private AdminBillingService service;
@@ -57,37 +51,6 @@ class AdminBillingServiceTest {
         assertThat(subscription.getPlanRecord()).isSameAs(business);
         assertThat(result.getPlan()).isEqualTo("BUSINESS");
         verify(subscriptionRepository).save(subscription);
-    }
-
-    @Test
-    void replayWebhook_delegatesToIdempotentWebhookProcessor() {
-        WebhookEvent event = new WebhookEvent();
-        event.setStripeEventId("evt_failed");
-        event.setEventType("invoice.paid");
-        event.setPayload("{}");
-        event.setProcessed(false);
-        when(webhookRepository.findById(4L)).thenReturn(Optional.of(event));
-
-        service.replayWebhook(4L);
-
-        verify(stripeWebhookService).replayWebhook(4L);
-        verify(webhookRepository).findById(4L);
-    }
-
-    @Test
-    void replayWebhook_recordsExactlyOneAuditRow() {
-        WebhookEvent event = new WebhookEvent();
-        event.setStripeEventId("evt_failed");
-        event.setEventType("invoice.paid");
-        event.setPayload("{}");
-        when(webhookRepository.findById(4L)).thenReturn(Optional.of(event));
-        AdminPrincipal admin = new AdminPrincipal(1L, "admin@example.com", "Admin");
-
-        service.replayWebhook(4L, admin, "10.0.0.1");
-
-        verify(auditService).record(admin, AdminAuditActions.WEBHOOK_REPLAY, "WEBHOOK_EVENT", "4",
-                "{\"eventId\":4}", "10.0.0.1");
-        verify(auditService, times(1)).record(any(), any(), any(), any(), any(), any());
     }
 
     @Test

@@ -80,7 +80,7 @@ export default function FilePreviewModal({ file, onClose, onDelete }: Props) {
     } catch (err: unknown) {
       const error = err as { response?: { status?: number; data?: { message?: string } } }
       setChatError(error.response?.status === 402
-        ? 'You have reached your monthly AI query limit. Upgrade your plan to continue.'
+        ? 'You have reached your monthly AI query limit. It resets at the start of next month.'
         : error.response?.data?.message ?? 'Unable to answer this question.')
     } finally { setChatLoading(false) }
   }

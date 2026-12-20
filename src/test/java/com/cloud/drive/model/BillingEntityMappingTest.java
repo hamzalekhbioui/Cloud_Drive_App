@@ -36,7 +36,6 @@ class BillingEntityMappingTest {
         plan.setPriceCents(999);
         plan.setCurrency("USD");
         plan.setBillingInterval("MONTH");
-        plan.setStripePriceId("price_test_pro");
         plan.setCreatedAt(LocalDateTime.now());
         plan = planRepository.saveAndFlush(plan);
 
@@ -48,18 +47,14 @@ class BillingEntityMappingTest {
         subscription.setCurrentPeriodStart(LocalDateTime.of(2026, 9, 1, 0, 0));
         subscription.setCurrentPeriodEnd(LocalDateTime.of(2026, 10, 1, 0, 0));
         subscription.setCancelAtPeriodEnd(true);
-        subscription.setStripeCustomerId("cus_test");
-        subscription.setStripeSubscriptionId("sub_test");
         subscription.setStartDate(LocalDateTime.now());
         subscription = subscriptionRepository.saveAndFlush(subscription);
 
         Subscription reloaded = subscriptionRepository.findById(subscription.getId()).orElseThrow();
-        assertThat(reloaded.getPlanRecord().getStripePriceId()).isEqualTo("price_test_pro");
+        assertThat(reloaded.getPlanRecord().getSlug()).isEqualTo("PRO");
         assertThat(reloaded.getStatusValue()).isEqualTo(SubscriptionStatus.PAST_DUE);
         assertThat(reloaded.getBillingInterval()).isEqualTo(BillingInterval.MONTH);
         assertThat(reloaded.getCurrentPeriodEnd()).isEqualTo(LocalDateTime.of(2026, 10, 1, 0, 0));
         assertThat(reloaded.isCancelAtPeriodEnd()).isTrue();
-        assertThat(reloaded.getStripeCustomerId()).isEqualTo("cus_test");
-        assertThat(reloaded.getStripeSubscriptionId()).isEqualTo("sub_test");
     }
 }

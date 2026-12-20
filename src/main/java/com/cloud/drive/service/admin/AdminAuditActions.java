@@ -14,5 +14,4 @@ public final class AdminAuditActions {
     public static final String SUBSCRIPTION_EXTEND = "SUBSCRIPTION_EXTEND";
     public static final String SUBSCRIPTION_CANCEL = "SUBSCRIPTION_CANCEL";
     public static final String USAGE_RESET = "USAGE_RESET";
-    public static final String WEBHOOK_REPLAY = "WEBHOOK_REPLAY";
 }

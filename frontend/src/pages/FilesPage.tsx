@@ -45,7 +45,7 @@ export default function FilesPage() {
     } catch (err: unknown) {
       const axiosErr = err as { response?: { status?: number; data?: { message?: string } }; message?: string }
       if (axiosErr.response?.status === 413) {
-        setError('This file exceeds your plan’s maximum upload size. Upgrade your plan to upload larger files.')
+        setError('This file exceeds your plan’s maximum upload size.')
         return
       }
       const msg = axiosErr?.response?.data?.message ?? axiosErr?.message ?? 'Upload failed.'
