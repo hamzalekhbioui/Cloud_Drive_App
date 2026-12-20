@@ -17,20 +17,17 @@ public class AdminOverviewService {
     private final FileRepository fileRepository;
     private final FileShareRepository fileShareRepository;
     private final SubscriptionRepository subscriptionRepository;
-    private final FileAiProcessingRepository aiProcessingRepository;
     private final TeamRepository teamRepository;
 
     public AdminOverviewService(UserRepository userRepository,
                                 FileRepository fileRepository,
                                 FileShareRepository fileShareRepository,
                                 SubscriptionRepository subscriptionRepository,
-                                FileAiProcessingRepository aiProcessingRepository,
                                 TeamRepository teamRepository) {
         this.userRepository = userRepository;
         this.fileRepository = fileRepository;
         this.fileShareRepository = fileShareRepository;
         this.subscriptionRepository = subscriptionRepository;
-        this.aiProcessingRepository = aiProcessingRepository;
         this.teamRepository = teamRepository;
     }
 
@@ -49,14 +46,11 @@ public class AdminOverviewService {
         List<PlanCountDto> plans = subscriptionRepository.countActiveByPlan().stream()
                 .map(row -> new PlanCountDto(String.valueOf(row[0]), number(row[1])))
                 .toList();
-        List<StatusCountDto> ai = aiProcessingRepository.countByStatusGrouped().stream()
-                .map(row -> new StatusCountDto(String.valueOf(row[0]), number(row[1])))
-                .toList();
 
         return new AdminOverviewDto(
                 totalUsers, activeUsers, disabledUsers, totalFiles, trashedFiles,
                 bytesStored, activeShares, publicShares, privateShares, teamRepository.count(),
-                plans, ai);
+                plans);
     }
 
     @Transactional(readOnly = true)

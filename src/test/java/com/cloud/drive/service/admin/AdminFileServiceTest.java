@@ -25,7 +25,6 @@ import static org.mockito.Mockito.*;
 class AdminFileServiceTest {
     @Mock private FileRepository fileRepository;
     @Mock private FileShareRepository shareRepository;
-    @Mock private FileAiProcessingRepository aiRepository;
     @Mock private TeamRepository teamRepository;
     @Mock private BlobStorageService blobStorageService;
     @Mock private AdminAuditService auditService;
@@ -45,14 +44,13 @@ class AdminFileServiceTest {
     }
 
     @Test
-    void purge_removesBlobAiSharesAndFile() {
+    void purge_removesBlobSharesAndFile() {
         FileEntity file = file();
         when(fileRepository.findById(7L)).thenReturn(Optional.of(file));
 
         service.purge(7L);
 
         verify(blobStorageService).deleteFile("blob-key");
-        verify(aiRepository).deleteById(7L);
         verify(shareRepository).deleteByFileId(7L);
         verify(fileRepository).delete(file);
     }
@@ -88,13 +86,11 @@ class AdminFileServiceTest {
         when(fileRepository.findAllForAdmin(isNull(), isNull(), isNull(), isNull(), isNull(),
                 isNull(), isNull(), eq(pageable)))
                 .thenReturn(new PageImpl<>(List.of(first, second), pageable, 2));
-        when(aiRepository.findAllById(List.of(7L, 8L))).thenReturn(List.of());
         when(shareRepository.findByFileIdInOrderByCreatedAtDesc(List.of(7L, 8L))).thenReturn(List.of());
 
         var result = service.listFiles(null, null, null, null, null, null, null, pageable);
 
         assertThat(result.getContent()).hasSize(2);
-        verify(aiRepository).findAllById(List.of(7L, 8L));
         verify(shareRepository).findByFileIdInOrderByCreatedAtDesc(List.of(7L, 8L));
         verify(shareRepository, never()).findByFileIdOrderByCreatedAtDesc(anyLong());
         verify(fileRepository, never()).findById(anyLong());

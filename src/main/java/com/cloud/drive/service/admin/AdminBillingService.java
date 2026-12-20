@@ -11,22 +11,18 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Service
 public class AdminBillingService {
     private final SubscriptionRepository subscriptionRepository;
-    private final UsageTrackingRepository usageRepository;
     private final PlanRepository planRepository;
     private final AdminAuditService auditService;
 
     public AdminBillingService(SubscriptionRepository subscriptionRepository,
-                               UsageTrackingRepository usageRepository,
                                PlanRepository planRepository,
                                AdminAuditService auditService) {
         this.subscriptionRepository = subscriptionRepository;
-        this.usageRepository = usageRepository;
         this.planRepository = planRepository;
         this.auditService = auditService;
     }
@@ -37,13 +33,6 @@ public class AdminBillingService {
                                                          Pageable pageable) {
         return subscriptionRepository.findAllForAdmin(blankToNull(status), blankToNull(plan),
                         fromDate, toDate, pageable).map(this::toSubscriptionDto);
-    }
-
-    @Transactional(readOnly = true)
-    public Page<AdminUsageDto> listUsage(String userEmail, String plan, LocalDate fromDate,
-                                         LocalDate toDate, Pageable pageable) {
-        return usageRepository.findAllForAdmin(blankToNull(userEmail), blankToNull(plan), fromDate, toDate, pageable)
-                .map(this::toUsageDto);
     }
 
     @Transactional
@@ -103,18 +92,6 @@ public class AdminBillingService {
         return toSubscriptionDto(subscriptionRepository.save(subscription));
     }
 
-    @Transactional
-    public void resetUsage(String userEmail) {
-        resetUsage(userEmail, null, null);
-    }
-
-    @Transactional
-    public void resetUsage(String userEmail, AdminPrincipal admin, String ip) {
-        record(admin, AdminAuditActions.USAGE_RESET, "USER", userEmail,
-                "{\"userEmail\":\"" + userEmail + "\"}", ip);
-        usageRepository.deleteByUserEmail(userEmail);
-    }
-
     private Subscription findSubscriptionForUpdate(String userId) {
         return subscriptionRepository.findForUpdate(userId)
                 .orElseThrow(() -> new ApiException("Subscription not found", HttpStatus.NOT_FOUND));
@@ -133,17 +110,6 @@ public class AdminBillingService {
         dto.setCurrentPeriodStart(value.getCurrentPeriodStart());
         dto.setCurrentPeriodEnd(value.getCurrentPeriodEnd());
         dto.setCancelAtPeriodEnd(value.isCancelAtPeriodEnd());
-        return dto;
-    }
-
-    private AdminUsageDto toUsageDto(UsageTracking value) {
-        AdminUsageDto dto = new AdminUsageDto();
-        dto.setId(value.getId());
-        dto.setUserEmail(value.getUserEmail());
-        dto.setResourceType(value.getResourceType());
-        dto.setPeriodStart(value.getPeriodStart());
-        dto.setPeriodEnd(value.getPeriodEnd());
-        dto.setUsageCount(value.getUsageCount());
         return dto;
     }
 

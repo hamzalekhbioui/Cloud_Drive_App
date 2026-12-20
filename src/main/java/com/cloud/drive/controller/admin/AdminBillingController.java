@@ -35,17 +35,6 @@ public class AdminBillingController {
                 AdminPaging.bounded(pageable, Set.of("createdAt", "userEmail", "status", "plan"), "createdAt"));
     }
 
-    @GetMapping("/usage")
-    public Page<AdminUsageDto> usage(
-            @RequestParam(required = false) String userEmail,
-            @RequestParam(required = false) String plan,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate,
-            Pageable pageable) {
-        return billingService.listUsage(userEmail, plan, fromDate, toDate,
-                AdminPaging.bounded(pageable, Set.of("periodStart", "periodEnd", "userEmail", "usedBytes"), "periodStart"));
-    }
-
     @PostMapping("/subscriptions/{userId}/plan")
     public AdminSubscriptionDto overridePlan(@PathVariable String userId,
                                              @Valid @RequestBody AdminPlanOverrideRequest request,
@@ -66,12 +55,6 @@ public class AdminBillingController {
     public AdminSubscriptionDto cancel(@PathVariable String userId, @AuthenticationPrincipal AdminPrincipal admin,
                                        HttpServletRequest httpRequest) {
         return billingService.cancelSubscription(userId, admin, httpRequest.getRemoteAddr());
-    }
-
-    @PostMapping("/usage/{userEmail}/reset")
-    public void resetUsage(@PathVariable String userEmail, @AuthenticationPrincipal AdminPrincipal admin,
-                           HttpServletRequest httpRequest) {
-        billingService.resetUsage(userEmail, admin, httpRequest.getRemoteAddr());
     }
 
     private static LocalDateTime startOf(LocalDate date) {

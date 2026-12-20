@@ -11,8 +11,8 @@ import ToggleSwitch from '../components/settings/ToggleSwitch'
 import Toast from '../components/settings/Toast'
 import type { ToastState } from '../components/settings/Toast'
 import { formatBytes } from '../utils/files'
-import { getSubscription, getUsage } from '../api/subscriptions'
-import type { Subscription, Usage } from '../api/subscriptions'
+import { getSubscription } from '../api/subscriptions'
+import type { Subscription } from '../api/subscriptions'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Tiny inline SVG icons  (must be defined before SECTIONS)
@@ -59,7 +59,6 @@ export default function SettingsPage() {
   const [section, setSection] = useState('profile')
   const [toast,   setToast]   = useState<ToastState | null>(null)
   const [subscription, setSubscription] = useState<Subscription | null>(null)
-  const [usage, setUsage] = useState<Usage | null>(null)
 
   const showToast = (message: string, type: ToastState['type'] = 'success') =>
     setToast({ message, type })
@@ -72,11 +71,8 @@ export default function SettingsPage() {
   }, [])
 
   useEffect(() => {
-    Promise.all([getSubscription(), getUsage()])
-      .then(([subscriptionResponse, usageResponse]) => {
-        setSubscription(subscriptionResponse.data)
-        setUsage(usageResponse.data)
-      })
+    getSubscription()
+      .then(({ data: s }) => setSubscription(s))
       .catch(() => showToast('Failed to load usage details.', 'error'))
   }, [])
 
@@ -160,7 +156,7 @@ export default function SettingsPage() {
               {section === 'security'      && <SecuritySection     data={data} onSaved={() => showToast('Password updated')} onError={(m) => showToast(m, 'error')} />}
               {section === 'appearance'    && <AppearanceSection   theme={theme} density={density} onTheme={(t) => { setTheme(t); savePref({ darkMode: t === 'dark' }) }} onDensity={(d) => { setDensity(d); savePref({ density: d }) }} />}
               {section === 'storage'       && <StorageSection      data={data} onToggle={(k, v) => savePref({ [k]: v })} />}
-              {section === 'usage'         && <UsageSection subscription={subscription} usage={usage} />}
+              {section === 'usage'         && <UsageSection subscription={subscription} />}
               {section === 'notifications' && <NotificationsSection data={data} onToggle={(k, v) => savePref({ [k]: v })} />}
               {section === 'preferences'   && <PreferencesSection  data={data} onChange={(k, v) => savePref({ [k]: v })} />}
               {section === 'advanced'      && <AdvancedSection     data={data} onNewToken={(t) => setData({ ...data, apiToken: t })} onToggle={(k, v) => savePref({ [k]: v })} onToast={showToast} onDelete={async (password) => { await deleteAccount(password); logout(); window.location.assign('/login') }} />}
@@ -453,15 +449,10 @@ function StorageSection({ data, onToggle }: {
   )
 }
 
-function UsageSection({ subscription, usage }: {
-  subscription: Subscription | null
-  usage: Usage | null
-}) {
-  if (!subscription || !usage) {
+function UsageSection({ subscription }: { subscription: Subscription | null }) {
+  if (!subscription) {
     return <div className="sett-content"><div className="an-skel" style={{ height: 180, borderRadius: 10 }} /></div>
   }
-
-  const aiLimit = usage.aiQueriesLimit < 0 ? 'Unlimited' : usage.aiQueriesLimit.toString()
 
   return (
     <>
@@ -473,16 +464,12 @@ function UsageSection({ subscription, usage }: {
       </SettingsCard>
 
       <SettingsCard>
-        <div className="sett-card-sub-label">Usage this month</div>
-        <SettingsRow label="Storage" description={`${formatBytes(usage.storageUsedBytes)} of ${formatBytes(usage.storageLimitBytes)} used`}>
-          <span>{usage.usagePercent.toFixed(1)}%</span>
-        </SettingsRow>
-        <div className="sett-divider" />
-        <SettingsRow label="AI queries" description={`${usage.aiQueriesUsed} of ${aiLimit} used`}>
-          <span />
+        <div className="sett-card-sub-label">Storage usage</div>
+        <SettingsRow label="Storage" description={`${formatBytes(subscription.storageUsedBytes)} of ${formatBytes(subscription.storageLimitBytes)} used`}>
+          <span>{subscription.usagePercent.toFixed(1)}%</span>
         </SettingsRow>
         <div style={{ marginTop: 14, height: 6, borderRadius: 3, background: 'var(--surface-3)' }}>
-          <div style={{ height: '100%', borderRadius: 3, background: 'var(--accent)', width: `${Math.min(usage.usagePercent, 100)}%` }} />
+          <div style={{ height: '100%', borderRadius: 3, background: 'var(--accent)', width: `${Math.min(subscription.usagePercent, 100)}%` }} />
         </div>
       </SettingsCard>
 

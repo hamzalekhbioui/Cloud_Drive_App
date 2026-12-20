@@ -15,7 +15,6 @@ vi.mock('../api/settings', () => ({
 }))
 vi.mock('../api/subscriptions', () => ({
   getSubscription: vi.fn(),
-  getUsage: vi.fn(),
 }))
 
 import * as settingsApi from '../api/settings'
@@ -40,12 +39,6 @@ describe('Settings usage', () => {
         currentPeriodEnd: '2026-10-01T00:00:00', cancelAtPeriodEnd: true,
       },
     } as never)
-    vi.mocked(subscriptionsApi.getUsage).mockResolvedValue({
-      data: {
-        storageLimitBytes: 50_000, storageUsedBytes: 10_000, usagePercent: 20,
-        aiQueriesUsed: 4, aiQueriesLimit: 200, periodStart: '2026-09-01', periodEnd: '2026-09-30',
-      },
-    } as never)
   })
 
   it('shows the plan and its usage without any payment controls', async () => {
@@ -62,7 +55,6 @@ describe('Settings usage', () => {
 
     expect(await screen.findByText('PRO')).toBeInTheDocument()
     expect(screen.getByText(/10 KB of 49 KB used/i)).toBeInTheDocument()
-    expect(screen.getByText('4 of 200 used')).toBeInTheDocument()
-    expect(screen.queryByText(/cancel|renew|payment/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/cancel|renew|payment|AI queries/i)).not.toBeInTheDocument()
   })
 })

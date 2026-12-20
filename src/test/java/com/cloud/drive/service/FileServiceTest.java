@@ -6,7 +6,6 @@ import com.cloud.drive.model.FileEntity;
 import com.cloud.drive.model.TeamMember;
 import com.cloud.drive.repository.FileRepository;
 import com.cloud.drive.repository.FolderRepository;
-import com.cloud.drive.repository.FileAiProcessingRepository;
 import com.cloud.drive.repository.TeamMemberRepository;
 import com.cloud.drive.storage.StorageService;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +41,6 @@ class FileServiceTest {
     @Mock private TeamMemberRepository teamMemberRepository;
     @Mock private StorageService storageService;
     @Mock private UploadCompensationService uploadCompensationService;
-    @Mock private FileAiProcessingRepository aiProcessingRepository;
 
     @InjectMocks private FileService fileService;
 
@@ -95,8 +93,6 @@ class FileServiceTest {
         assertThat(result.getContent()).hasSize(1);
         assertThat(result.getContent().get(0).getUrl()).isEqualTo("https://blob/fresh-url");
         verify(blobStorageService).generateSasUrlForBlob("uuid-report.pdf");
-        verify(aiProcessingRepository).findAllById(List.of(42L));
-        verify(aiProcessingRepository, never()).findById(42L);
     }
 
     @Test

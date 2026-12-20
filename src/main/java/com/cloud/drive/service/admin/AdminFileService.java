@@ -4,7 +4,6 @@ import com.cloud.drive.dto.admin.file.*;
 import com.cloud.drive.exception.ApiException;
 import com.cloud.drive.model.FileEntity;
 import com.cloud.drive.model.FileShare;
-import com.cloud.drive.model.FileAiProcessing;
 import com.cloud.drive.model.Team;
 import com.cloud.drive.repository.*;
 import com.cloud.drive.service.BlobStorageService;
@@ -25,20 +24,17 @@ import java.util.stream.Collectors;
 public class AdminFileService {
     private final FileRepository fileRepository;
     private final FileShareRepository shareRepository;
-    private final FileAiProcessingRepository aiRepository;
     private final TeamRepository teamRepository;
     private final BlobStorageService blobStorageService;
     private final AdminAuditService auditService;
 
     public AdminFileService(FileRepository fileRepository,
                             FileShareRepository shareRepository,
-                            FileAiProcessingRepository aiRepository,
                             TeamRepository teamRepository,
                             BlobStorageService blobStorageService,
                             AdminAuditService auditService) {
         this.fileRepository = fileRepository;
         this.shareRepository = shareRepository;
-        this.aiRepository = aiRepository;
         this.teamRepository = teamRepository;
         this.blobStorageService = blobStorageService;
         this.auditService = auditService;
@@ -57,15 +53,13 @@ public class AdminFileService {
 
         Map<Long, Team> teamsById = teamIds.isEmpty() ? Map.of() : teamRepository.findAllById(teamIds).stream()
                 .collect(Collectors.toMap(Team::getId, Function.identity()));
-        Map<Long, FileAiProcessing> aiByFileId = fileIds.isEmpty() ? Map.of() : aiRepository.findAllById(fileIds).stream()
-                .collect(Collectors.toMap(FileAiProcessing::getFileId, Function.identity()));
         Map<Long, List<FileShare>> sharesByFileId = fileIds.isEmpty() ? Map.of()
                 : shareRepository.findByFileIdInOrderByCreatedAtDesc(fileIds).stream()
                         .collect(Collectors.groupingBy(FileShare::getFileId));
 
         return files.map(file -> toFileDto(file,
                 file.getTeamId() == null ? null : teamsById.get(file.getTeamId()),
-                aiByFileId.get(file.getId()), sharesByFileId.getOrDefault(file.getId(), List.of())));
+                sharesByFileId.getOrDefault(file.getId(), List.of())));
     }
 
     @Transactional(readOnly = true)
@@ -111,7 +105,6 @@ public class AdminFileService {
         if (file.getBlobFileName() != null && !file.getBlobFileName().isBlank()) {
             blobStorageService.deleteFile(file.getBlobFileName());
         }
-        aiRepository.deleteById(file.getId());
         shareRepository.deleteByFileId(file.getId());
         fileRepository.delete(file);
     }
@@ -152,12 +145,11 @@ public class AdminFileService {
 
     private AdminFileDto toFileDto(FileEntity file) {
         Team team = file.getTeamId() == null ? null : teamRepository.findById(file.getTeamId()).orElse(null);
-        FileAiProcessing ai = aiRepository.findById(file.getId()).orElse(null);
         List<FileShare> shares = shareRepository.findByFileIdOrderByCreatedAtDesc(file.getId());
-        return toFileDto(file, team, ai, shares);
+        return toFileDto(file, team, shares);
     }
 
-    private AdminFileDto toFileDto(FileEntity file, Team team, FileAiProcessing ai, List<FileShare> shares) {
+    private AdminFileDto toFileDto(FileEntity file, Team team, List<FileShare> shares) {
         AdminFileDto dto = new AdminFileDto();
         dto.setId(file.getId());
         dto.setFileName(file.getOriginalFileName());
@@ -170,7 +162,6 @@ public class AdminFileService {
         dto.setCreatedAt(file.getCreatedAt());
         dto.setDeletedAt(file.getDeletedAt());
         dto.setBlobFileName(file.getBlobFileName());
-        if (ai != null) dto.setAiStatus(ai.getStatus());
         dto.setShares(shares.stream()
                 .map(share -> toShareDto(share, file.getOriginalFileName()))
                 .toList());

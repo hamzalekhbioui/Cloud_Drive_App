@@ -39,7 +39,6 @@ public class PlanService {
         response.setMaxFileSizeBytes(plan.getMaxFileSizeBytes());
         response.setMaxTeams(plan.getMaxTeams());
         response.setMaxTeamMembers(plan.getMaxTeamMembers());
-        response.setAiQueriesPerMonth(plan.getAiQueriesPerMonth());
         response.setRateLimitPerMinute(plan.getRateLimitPerMinute());
         return response;
     }

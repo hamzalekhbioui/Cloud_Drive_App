@@ -88,14 +88,6 @@ export default function AdminOverviewPage() {
                   </div>
                 ))}
               </div>
-              <div>
-            <div className="an-card-label">AI processing status</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 20, marginTop: 14 }}>
-              {overview.aiProcessing.length === 0 ? <span style={{ color: 'var(--ink-3)' }}>No AI processing jobs.</span> : overview.aiProcessing.map((item) => (
-                <div key={item.status}><strong>{item.count.toLocaleString()}</strong> <span style={{ color: 'var(--ink-3)' }}>{item.status.toLowerCase()}</span></div>
-              ))}
-            </div>
-              </div>
             </div>
           </div>
         </>

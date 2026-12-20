@@ -10,7 +10,6 @@ export interface AdminFile {
   size: number
   createdAt: string | null
   deletedAt: string | null
-  aiStatus?: string
   teamName?: string
   shares?: AdminShare[]
 }

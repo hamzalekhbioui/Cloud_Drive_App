@@ -21,7 +21,6 @@ class AdminOverviewServiceTest {
     @Mock private FileRepository fileRepository;
     @Mock private FileShareRepository fileShareRepository;
     @Mock private SubscriptionRepository subscriptionRepository;
-    @Mock private FileAiProcessingRepository aiProcessingRepository;
     @Mock private TeamRepository teamRepository;
 
     @InjectMocks private AdminOverviewService service;
@@ -40,8 +39,6 @@ class AdminOverviewServiceTest {
         when(teamRepository.count()).thenReturn(4L);
         when(subscriptionRepository.countActiveByPlan()).thenReturn(List.of(
                 new Object[]{"PRO", 7L}, new Object[]{"FREE", 3L}));
-        when(aiProcessingRepository.countByStatusGrouped()).thenReturn(List.of(
-                new Object[]{"COMPLETED", 8L}, new Object[]{"PENDING", 1L}));
 
         AdminOverviewDto overview = service.getOverview();
 
@@ -50,13 +47,11 @@ class AdminOverviewServiceTest {
         assertThat(overview.getTrashedFiles()).isEqualTo(3);
         assertThat(overview.getBytesStored()).isEqualTo(4096);
         assertThat(overview.getActiveSubscriptions()).extracting("plan").containsExactly("PRO", "FREE");
-        assertThat(overview.getAiProcessing()).extracting("status").containsExactly("COMPLETED", "PENDING");
     }
 
     @Test
     void emptyDatabase_returnsZeroMetricsAndEmptyCollections() {
         when(subscriptionRepository.countActiveByPlan()).thenReturn(List.of());
-        when(aiProcessingRepository.countByStatusGrouped()).thenReturn(List.of());
         when(fileRepository.sumSizeByActiveFiles()).thenReturn(0L);
 
         AdminOverviewDto overview = service.getOverview();
@@ -66,7 +61,6 @@ class AdminOverviewServiceTest {
         assertThat(overview.getTotalUsers()).isZero();
         assertThat(overview.getBytesStored()).isZero();
         assertThat(overview.getActiveSubscriptions()).isEmpty();
-        assertThat(overview.getAiProcessing()).isEmpty();
         assertThat(growth).hasSize(30).allSatisfy(point -> {
             assertThat(point.getSignups()).isZero();
             assertThat(point.getUploads()).isZero();

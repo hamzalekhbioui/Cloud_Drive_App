@@ -14,13 +14,11 @@ public class AdminOverviewDto {
     private final long privateShares;
     private final long teams;
     private final List<PlanCountDto> activeSubscriptions;
-    private final List<StatusCountDto> aiProcessing;
 
     public AdminOverviewDto(long totalUsers, long activeUsers, long disabledUsers,
                             long totalFiles, long trashedFiles, long bytesStored,
                             long activeShares, long publicShares, long privateShares,
-                            long teams, List<PlanCountDto> activeSubscriptions,
-                            List<StatusCountDto> aiProcessing) {
+                            long teams, List<PlanCountDto> activeSubscriptions) {
         this.totalUsers = totalUsers;
         this.activeUsers = activeUsers;
         this.disabledUsers = disabledUsers;
@@ -32,7 +30,6 @@ public class AdminOverviewDto {
         this.privateShares = privateShares;
         this.teams = teams;
         this.activeSubscriptions = activeSubscriptions;
-        this.aiProcessing = aiProcessing;
     }
 
     public long getTotalUsers() { return totalUsers; }
@@ -46,5 +43,4 @@ public class AdminOverviewDto {
     public long getPrivateShares() { return privateShares; }
     public long getTeams() { return teams; }
     public List<PlanCountDto> getActiveSubscriptions() { return activeSubscriptions; }
-    public List<StatusCountDto> getAiProcessing() { return aiProcessing; }
 }

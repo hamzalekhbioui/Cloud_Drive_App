@@ -7,7 +7,6 @@ public class PlanResponse {
     private long maxFileSizeBytes;
     private int maxTeams;
     private int maxTeamMembers;
-    private int aiQueriesPerMonth;
     private long rateLimitPerMinute;
 
     public String getName() { return name; }
@@ -28,8 +27,6 @@ public class PlanResponse {
     public int getMaxTeamMembers() { return maxTeamMembers; }
     public void setMaxTeamMembers(int maxTeamMembers) { this.maxTeamMembers = maxTeamMembers; }
 
-    public int getAiQueriesPerMonth() { return aiQueriesPerMonth; }
-    public void setAiQueriesPerMonth(int aiQueriesPerMonth) { this.aiQueriesPerMonth = aiQueriesPerMonth; }
 
     public long getRateLimitPerMinute() { return rateLimitPerMinute; }
     public void setRateLimitPerMinute(long rateLimitPerMinute) { this.rateLimitPerMinute = rateLimitPerMinute; }

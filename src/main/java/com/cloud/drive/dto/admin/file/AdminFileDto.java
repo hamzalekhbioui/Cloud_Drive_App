@@ -15,7 +15,6 @@ public class AdminFileDto {
     private LocalDateTime createdAt;
     private LocalDateTime deletedAt;
     private String blobFileName;
-    private String aiStatus;
     private List<AdminShareDto> shares;
 
     public Long getId() { return id; }
@@ -40,8 +39,6 @@ public class AdminFileDto {
     public void setDeletedAt(LocalDateTime deletedAt) { this.deletedAt = deletedAt; }
     public String getBlobFileName() { return blobFileName; }
     public void setBlobFileName(String blobFileName) { this.blobFileName = blobFileName; }
-    public String getAiStatus() { return aiStatus; }
-    public void setAiStatus(String aiStatus) { this.aiStatus = aiStatus; }
     public List<AdminShareDto> getShares() { return shares; }
     public void setShares(List<AdminShareDto> shares) { this.shares = shares; }
 }

@@ -15,9 +15,6 @@ public class FileResponseDto {
     private LocalDateTime deletedAt;
     private String userId;
     private String status;
-    private String aiStatus;
-    private String aiError;
-    private String aiSummary;
 
     public FileResponseDto() {}
 
@@ -55,10 +52,4 @@ public class FileResponseDto {
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
-    public String getAiStatus() { return aiStatus; }
-    public void setAiStatus(String aiStatus) { this.aiStatus = aiStatus; }
-    public String getAiError() { return aiError; }
-    public void setAiError(String aiError) { this.aiError = aiError; }
-    public String getAiSummary() { return aiSummary; }
-    public void setAiSummary(String aiSummary) { this.aiSummary = aiSummary; }
 }

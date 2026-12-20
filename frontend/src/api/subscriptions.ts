@@ -25,18 +25,5 @@ export interface Subscription {
   cancelAtPeriodEnd: boolean
 }
 
-export interface Usage {
-  storageLimitBytes: number
-  storageUsedBytes: number
-  usagePercent: number
-  aiQueriesUsed: number
-  aiQueriesLimit: number
-  periodStart: string
-  periodEnd: string
-}
-
 export const getSubscription = () =>
   client.get<Subscription>('/subscriptions')
-
-export const getUsage = () =>
-  client.get<Usage>('/billing/usage')

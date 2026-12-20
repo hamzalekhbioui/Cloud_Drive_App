@@ -13,28 +13,6 @@ export interface FileItem {
   status: 'ACTIVE' | 'PENDING'
   userId: string
   folderId?: number | null
-  aiStatus?: 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'ERROR' | 'UNSUPPORTED'
-  aiError?: string | null
-  aiSummary?: string | null
-}
-
-export interface AiStatus {
-  status: FileItem['aiStatus']
-  error: string | null
-  summary: string | null
-  processedAt: string | null
-}
-
-export interface AiCitation {
-  chunkIndex: number
-  source: string | null
-  excerpt: string
-  score: number
-}
-
-export interface ChatResponse {
-  answer: string
-  citations: AiCitation[]
 }
 
 export interface UploadTarget {
@@ -80,10 +58,6 @@ export const deleteFile = (fileId: number) => client.delete(`/files/${fileId}`)
 export const restoreFile = (fileId: number) => client.post(`/files/${fileId}/restore`)
 export const permanentlyDeleteFile = (fileId: number) => client.delete(`/files/${fileId}/permanent`)
 export const starFile = (fileId: number) => client.patch<FileItem>(`/files/${fileId}/star`)
-export const getAiStatus = (fileId: number) => client.get<AiStatus>(`/files/${fileId}/ai-status`)
-export const retryAi = (fileId: number) => client.post<AiStatus>(`/files/${fileId}/ai-status/retry`)
-export const chatWithFile = (fileId: number, message: string) =>
-  client.post<ChatResponse>(`/files/${fileId}/chat`, { message })
 
 // ── two-phase direct-to-Azure upload ──────────────────────────────────────
 

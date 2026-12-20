@@ -20,7 +20,6 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class AdminBillingServiceTest {
     @Mock private SubscriptionRepository subscriptionRepository;
-    @Mock private UsageTrackingRepository usageRepository;
     @Mock private PlanRepository planRepository;
     @Mock private AdminAuditService auditService;
 

@@ -7,8 +7,6 @@ import com.cloud.drive.model.FileEntity;
 import com.cloud.drive.model.TeamMember;
 import com.cloud.drive.repository.FileRepository;
 import com.cloud.drive.repository.FolderRepository;
-import com.cloud.drive.repository.FileAiProcessingRepository;
-import com.cloud.drive.model.FileAiProcessing;
 import com.cloud.drive.repository.TeamMemberRepository;
 import com.cloud.drive.security.FilenamePolicy;
 import com.cloud.drive.storage.StorageService;
@@ -17,8 +15,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.context.ApplicationEventPublisher;
-import com.cloud.drive.ai.FileAiQueuedEvent;
 import org.springframework.web.multipart.MultipartFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,11 +27,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -46,7 +39,7 @@ public class FileService {
     private static final String STATUS_PENDING = "PENDING";
     private static final long SAS_UPLOAD_TTL_SECONDS = 600;
     private static final Duration UPLOAD_RETENTION = Duration.ofSeconds(SAS_UPLOAD_TTL_SECONDS);
-    private enum FileAction { READ, COMMIT, DELETE, RESTORE, PURGE, STAR, AI, ORGANIZE }
+    private enum FileAction { READ, COMMIT, DELETE, RESTORE, PURGE, STAR, ORGANIZE }
 
     private final BlobStorageService blobStorageService;
     private final StorageService storageService;
@@ -55,9 +48,6 @@ public class FileService {
     private final TeamMemberRepository teamMemberRepository;
     private final SubscriptionService subscriptionService;
     private final UploadCompensationService uploadCompensationService;
-    private final FileAiProcessingRepository aiProcessingRepository;
-    private final AiProcessingService aiProcessingService;
-    private final ApplicationEventPublisher eventPublisher;
 
     public FileService(BlobStorageService blobStorageService,
                        StorageService storageService,
@@ -66,7 +56,7 @@ public class FileService {
                        TeamMemberRepository teamMemberRepository,
                        SubscriptionService subscriptionService) {
         this(blobStorageService, storageService, fileRepository, folderRepository, teamMemberRepository,
-                subscriptionService, null, null, null, null);
+                subscriptionService, null);
     }
 
     @Autowired
@@ -76,10 +66,7 @@ public class FileService {
                        FolderRepository folderRepository,
                        TeamMemberRepository teamMemberRepository,
                        SubscriptionService subscriptionService,
-                       UploadCompensationService uploadCompensationService,
-                       FileAiProcessingRepository aiProcessingRepository,
-                       AiProcessingService aiProcessingService,
-                       ApplicationEventPublisher eventPublisher) {
+                       UploadCompensationService uploadCompensationService) {
         this.blobStorageService = blobStorageService;
         this.storageService = storageService;
         this.fileRepository = fileRepository;
@@ -87,9 +74,6 @@ public class FileService {
         this.teamMemberRepository = teamMemberRepository;
         this.subscriptionService = subscriptionService;
         this.uploadCompensationService = uploadCompensationService;
-        this.aiProcessingRepository = aiProcessingRepository;
-        this.aiProcessingService = aiProcessingService;
-        this.eventPublisher = eventPublisher;
     }
 
     // ── legacy multipart upload (retained for backward compatibility) ──────
@@ -126,7 +110,6 @@ public class FileService {
         fileEntity.setStatus(STATUS_ACTIVE);
 
         FileResponseDto dto = mapToDto(fileRepository.save(fileEntity));
-        queueAiProcessing(fileEntity.getId());
         return dto;
     }
 
@@ -160,7 +143,6 @@ public class FileService {
         fileEntity.setStatus(STATUS_ACTIVE);
 
         FileResponseDto dto = mapToDto(fileRepository.save(fileEntity));
-        queueAiProcessing(fileEntity.getId());
         return dto;
     }
 
@@ -238,7 +220,6 @@ public class FileService {
         f.setStatus(STATUS_ACTIVE);
         f.setUrl(storageService.createReadUrl(f.getBlobFileName(), false, Duration.ofMinutes(15)));
         FileResponseDto dto = mapToDto(fileRepository.save(f));
-        queueAiProcessing(f.getId());
         return dto;
     }
 
@@ -301,14 +282,6 @@ public class FileService {
         return authorize(fileId, userId, FileAction.READ);
     }
 
-    public FileEntity findOwnedForAi(Long fileId, String userId) {
-        FileEntity file = authorize(fileId, userId, FileAction.AI);
-        if (file.getDeletedAt() != null || !STATUS_ACTIVE.equals(file.getStatus())) {
-            throw new ApiException("File is not available for AI chat", HttpStatus.CONFLICT);
-        }
-        return file;
-    }
-
     /**
      * Stream bytes from the underlying storage to the given output, supporting byte-range.
      *
@@ -350,7 +323,6 @@ public class FileService {
 
     private void permanentlyDeleteEntity(FileEntity file) {
         blobStorageService.deleteFile(file.getBlobFileName());
-        if (aiProcessingService != null) aiProcessingService.deleteForFile(file.getId());
         fileRepository.delete(file);
         releaseReservedQuota(file);
     }
@@ -409,7 +381,7 @@ public class FileService {
                 throw new ApiException("Only the file owner or a team administrator can modify this file",
                         HttpStatus.FORBIDDEN);
             }
-        } else if (action == FileAction.STAR || action == FileAction.AI) {
+        } else if (action == FileAction.STAR) {
             if (!isOwner) {
                 throw new ApiException("Only the file owner can perform this action", HttpStatus.FORBIDDEN);
             }
@@ -449,10 +421,9 @@ public class FileService {
     }
 
     private Page<FileResponseDto> refreshAndMap(Page<FileEntity> entities) {
-        Map<Long, FileAiProcessing> aiByFileId = loadAiProcessing(entities.getContent());
         List<FileResponseDto> content = entities.getContent().stream()
                 .map(entity -> {
-                    FileResponseDto dto = mapToDto(entity, aiByFileId.get(entity.getId()));
+                    FileResponseDto dto = mapToDto(entity);
                     if (entity.getBlobFileName() != null) {
                         try {
                             dto.setUrl(blobStorageService.generateSasUrlForBlob(entity.getBlobFileName()));
@@ -465,21 +436,7 @@ public class FileService {
         return new PageImpl<>(content, entities.getPageable(), entities.getTotalElements());
     }
 
-    private Map<Long, FileAiProcessing> loadAiProcessing(List<FileEntity> entities) {
-        if (aiProcessingRepository == null || entities.isEmpty()) return Collections.emptyMap();
-        List<Long> ids = entities.stream().map(FileEntity::getId).toList();
-        return aiProcessingRepository.findAllById(ids).stream()
-                .collect(Collectors.toMap(FileAiProcessing::getFileId, Function.identity()));
-    }
-
     private FileResponseDto mapToDto(FileEntity entity) {
-        FileAiProcessing ai = aiProcessingRepository == null || entity.getId() == null
-                ? null
-                : aiProcessingRepository.findById(entity.getId()).orElse(null);
-        return mapToDto(entity, ai);
-    }
-
-    private FileResponseDto mapToDto(FileEntity entity, FileAiProcessing ai) {
         FileResponseDto dto = new FileResponseDto();
         dto.setId(entity.getId());
         dto.setOriginalFileName(entity.getOriginalFileName());
@@ -493,22 +450,11 @@ public class FileService {
         dto.setDeletedAt(entity.getDeletedAt());
         dto.setUserId(entity.getUserId());
         dto.setStatus(entity.getStatus());
-        if (ai != null) {
-            dto.setAiStatus(ai.getStatus());
-            dto.setAiError(ai.getError());
-            dto.setAiSummary(ai.getSummary());
-        }
         return dto;
     }
 
     private static String normalizeQuery(String value) {
         return value == null || value.isBlank() ? "" : value.trim();
-    }
-
-    private void queueAiProcessing(Long fileId) {
-        if (aiProcessingService == null || fileId == null) return;
-        aiProcessingService.ensurePending(fileId);
-        if (eventPublisher != null) eventPublisher.publishEvent(new FileAiQueuedEvent(fileId));
     }
 
     // sanitizeFileName(), extension(), contentTypeFor() have been replaced by

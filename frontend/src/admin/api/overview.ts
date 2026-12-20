@@ -5,11 +5,6 @@ export interface AdminPlanCount {
   count: number
 }
 
-export interface AdminStatusCount {
-  status: string
-  count: number
-}
-
 export interface AdminOverview {
   totalUsers: number
   activeUsers: number
@@ -22,7 +17,6 @@ export interface AdminOverview {
   privateShares: number
   teams: number
   activeSubscriptions: AdminPlanCount[]
-  aiProcessing: AdminStatusCount[]
 }
 
 export interface AdminGrowthPoint {

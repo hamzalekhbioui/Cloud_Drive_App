@@ -18,15 +18,6 @@ export interface AdminSubscription {
   cancelAtPeriodEnd: boolean
 }
 
-export interface AdminUsage {
-  id: number
-  userEmail: string
-  resourceType: string
-  periodStart: string
-  periodEnd: string
-  usageCount: number
-}
-
 export interface BillingFilters {
   status?: string
   plan?: string
@@ -35,6 +26,4 @@ export interface BillingFilters {
 }
 
 export const getAdminSubscriptions = (page = 0, filters: BillingFilters = {}) => adminClient.get<AdminPage<AdminSubscription>>('/billing/subscriptions', { params: { page, ...filters } })
-export const getAdminUsage = (page = 0, filters: BillingFilters = {}) => adminClient.get<AdminPage<AdminUsage>>('/billing/usage', { params: { page, ...filters } })
 export const overrideAdminPlan = (userId: string, planId: number) => adminClient.post<AdminSubscription>(`/billing/subscriptions/${encodeURIComponent(userId)}/plan`, { planId })
-export const resetAdminUsage = (userEmail: string) => adminClient.post(`/billing/usage/${encodeURIComponent(userEmail)}/reset`)
