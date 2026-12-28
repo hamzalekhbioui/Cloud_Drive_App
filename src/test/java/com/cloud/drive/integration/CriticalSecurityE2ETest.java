@@ -206,6 +206,7 @@ class CriticalSecurityE2ETest {
         String attacker = register("attacker@example.com");
         UploadedFile uploaded = upload(owner, "private.png", PNG, null);
 
+        assertCannotOrganize(uploaded.id(), attacker);
         mockMvc.perform(get("/api/files/{id}/stream", uploaded.id())
                         .header("Authorization", bearer(attacker)))
                 .andExpect(status().isForbidden());
@@ -251,6 +252,7 @@ class CriticalSecurityE2ETest {
                 .andExpect(status().isNoContent());
 
         UploadedFile uploaded = upload(owner, "team.png", PNG, teamId);
+        assertCannotOrganize(uploaded.id(), member);
         MvcResult streaming = mockMvc.perform(get("/api/files/{id}/stream", uploaded.id())
                         .header("Authorization", bearer(member)))
                 .andExpect(request().asyncStarted())
@@ -325,6 +327,21 @@ class CriticalSecurityE2ETest {
                 .andExpect(status().isNoContent());
         mockMvc.perform(get("/public/{token}", token))
                 .andExpect(status().isGone());
+    }
+
+    private void assertCannotOrganize(long fileId, String token) throws Exception {
+        FileEntity before = fileRepository.findById(fileId).orElseThrow();
+        mockMvc.perform(patch("/api/files/{id}/name", fileId)
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"changed.png\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch("/api/files/{id}/folder", fileId)
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isForbidden());
+        FileEntity after = fileRepository.findById(fileId).orElseThrow();
+        assertThat(after.getOriginalFileName()).isEqualTo(before.getOriginalFileName());
+        assertThat(after.getFolderId()).isEqualTo(before.getFolderId());
     }
 
     private String register(String email) throws Exception {

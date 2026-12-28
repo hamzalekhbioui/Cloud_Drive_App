@@ -9,6 +9,7 @@ import com.cloud.drive.repository.FileRepository;
 import com.cloud.drive.repository.FolderRepository;
 import com.cloud.drive.repository.TeamMemberRepository;
 import com.cloud.drive.security.FilenamePolicy;
+import com.cloud.drive.service.FileAccessPolicy.FileAction;
 import com.cloud.drive.storage.StorageService;
 import com.cloud.drive.util.MimePolicy;
 import org.springframework.http.HttpStatus;
@@ -39,7 +40,6 @@ public class FileService {
     private static final String STATUS_PENDING = "PENDING";
     private static final long SAS_UPLOAD_TTL_SECONDS = 600;
     private static final Duration UPLOAD_RETENTION = Duration.ofSeconds(SAS_UPLOAD_TTL_SECONDS);
-    private enum FileAction { READ, COMMIT, DELETE, RESTORE, PURGE, STAR, ORGANIZE }
 
     private final BlobStorageService blobStorageService;
     private final StorageService storageService;
@@ -363,41 +363,11 @@ public class FileService {
     private FileEntity authorize(Long fileId, String userId, FileAction action) {
         FileEntity file = fileRepository.findById(fileId)
                 .orElseThrow(() -> new ApiException("File not found", HttpStatus.NOT_FOUND));
-        boolean isOwner = userId.equals(file.getUserId());
-        TeamMember member = activeTeamMember(file, userId);
-        boolean isTeamAdmin = member != null && ("OWNER".equals(member.getRole()) || "ADMIN".equals(member.getRole()));
-
-        if (action == FileAction.READ) {
-            if (!isOwner && member == null) {
-                throw new ApiException("Access denied", HttpStatus.FORBIDDEN);
-            }
-        } else if (action == FileAction.COMMIT) {
-            if (!isOwner && !isTeamAdmin) {
-                throw new ApiException("Only the file owner or a team administrator can commit this upload",
-                        HttpStatus.FORBIDDEN);
-            }
-        } else if (action == FileAction.DELETE || action == FileAction.RESTORE || action == FileAction.PURGE) {
-            if (!isOwner && !isTeamAdmin) {
-                throw new ApiException("Only the file owner or a team administrator can modify this file",
-                        HttpStatus.FORBIDDEN);
-            }
-        } else if (action == FileAction.STAR) {
-            if (!isOwner) {
-                throw new ApiException("Only the file owner can perform this action", HttpStatus.FORBIDDEN);
-            }
-        }
-
-        if (STATUS_PENDING.equals(file.getStatus()) && !isOwner && !isTeamAdmin) {
-            throw new ApiException("File upload is still in progress", HttpStatus.FORBIDDEN);
-        }
+        boolean owner = userId.equals(file.getUserId());
+        TeamMember membership = owner || file.getTeamId() == null ? null
+                : teamMemberRepository.findByTeamIdAndUserEmail(file.getTeamId(), userId).orElse(null);
+        FileAccessPolicy.requireAllowed(action, owner, membership, STATUS_PENDING.equals(file.getStatus()));
         return file;
-    }
-
-    private TeamMember activeTeamMember(FileEntity file, String userId) {
-        if (file.getTeamId() == null) return null;
-        return teamMemberRepository.findByTeamIdAndUserEmail(file.getTeamId(), userId)
-                .filter(m -> "ACTIVE".equals(m.getStatus()))
-                .orElse(null);
     }
 
     private void requireTeamMembership(Long teamId, String userId) {

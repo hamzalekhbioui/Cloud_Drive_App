@@ -3,6 +3,7 @@ package com.cloud.drive.service;
 import com.cloud.drive.dto.FileResponseDto;
 import com.cloud.drive.exception.ApiException;
 import com.cloud.drive.model.FileEntity;
+import com.cloud.drive.model.Folder;
 import com.cloud.drive.model.TeamMember;
 import com.cloud.drive.repository.FileRepository;
 import com.cloud.drive.repository.FolderRepository;
@@ -11,6 +12,8 @@ import com.cloud.drive.storage.StorageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -182,6 +185,79 @@ class FileServiceTest {
 
         FileResponseDto second = fileService.toggleStar(42L, OWNER);
         assertThat(second.isStarred()).isFalse();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            ",",
+            "MEMBER, ACTIVE",
+            "ADMIN, PENDING",
+            "OWNER, PENDING"
+    })
+    void cannotOrganizeAnotherUsersFileWithoutActiveAdminRole(String role, String status) {
+        FileEntity file = ownedFile();
+        file.setFolderId(5L);
+        if (role != null) {
+            file.setTeamId(8L);
+            TeamMember member = new TeamMember();
+            member.setRole(role);
+            member.setStatus(status);
+            when(teamMemberRepository.findByTeamIdAndUserEmail(8L, OTHER_USER)).thenReturn(Optional.of(member));
+        }
+        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+
+        assertThatThrownBy(() -> fileService.renameFile(42L, OTHER_USER, "changed.pdf"))
+                .isInstanceOf(ApiException.class)
+                .hasFieldOrPropertyWithValue("status", HttpStatus.FORBIDDEN);
+        assertThatThrownBy(() -> fileService.moveFile(42L, OTHER_USER, null))
+                .isInstanceOf(ApiException.class)
+                .hasFieldOrPropertyWithValue("status", HttpStatus.FORBIDDEN);
+
+        assertThat(file.getOriginalFileName()).isEqualTo("report.pdf");
+        assertThat(file.getFolderId()).isEqualTo(5L);
+        verify(fileRepository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "alice@example.com,",
+            "bob@example.com, ADMIN",
+            "bob@example.com, OWNER"
+    })
+    void ownerOrActiveTeamAdminCanOrganizeFileWithinScope(String user, String role) {
+        FileEntity file = ownedFile();
+        Folder folder = new Folder();
+        folder.setId(5L);
+        folder.setUserId(OWNER);
+        if (role != null) {
+            file.setTeamId(8L);
+            folder.setTeamId(8L);
+            TeamMember member = new TeamMember();
+            member.setRole(role);
+            member.setStatus("ACTIVE");
+            when(teamMemberRepository.findByTeamIdAndUserEmail(8L, user)).thenReturn(Optional.of(member));
+        }
+        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(folderRepository.findById(5L)).thenReturn(Optional.of(folder));
+        when(fileRepository.save(file)).thenReturn(file);
+
+        assertThat(fileService.renameFile(42L, user, "changed.pdf").getOriginalFileName()).isEqualTo("changed.pdf");
+        assertThat(fileService.moveFile(42L, user, 5L).getFolderId()).isEqualTo(5L);
+        assertThat(fileService.moveFile(42L, user, null).getFolderId()).isNull();
+    }
+
+    @Test
+    void ownerCannotMoveFileIntoAnotherUsersPersonalFolder() {
+        FileEntity file = ownedFile();
+        Folder folder = new Folder();
+        folder.setUserId(OTHER_USER);
+        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(folderRepository.findById(5L)).thenReturn(Optional.of(folder));
+
+        assertThatThrownBy(() -> fileService.moveFile(42L, OWNER, 5L))
+                .isInstanceOf(ApiException.class)
+                .hasFieldOrPropertyWithValue("status", HttpStatus.FORBIDDEN);
+        verify(fileRepository, never()).save(any());
     }
 
     @Test
