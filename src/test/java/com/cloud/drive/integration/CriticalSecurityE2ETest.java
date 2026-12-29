@@ -270,6 +270,50 @@ class CriticalSecurityE2ETest {
     }
 
     @Test
+    void onlyOwnerCanRevokeTheSelectedShareWithoutAffectingNewerShares() throws Exception {
+        String owner = register("owner@example.com");
+        String other = register("other@example.com");
+        long fileId = upload(owner, "shared.png", PNG, null).id();
+        JsonNode older = createPublicShare(owner, fileId);
+        JsonNode newer = createPublicShare(owner, fileId);
+        long shareId = older.get("id").asLong();
+
+        mockMvc.perform(delete("/api/shares/{id}", shareId))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(delete("/api/shares/{id}", shareId)
+                        .header("Authorization", bearer(other)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(delete("/api/documents/{id}/shares", fileId)
+                        .header("Authorization", bearer(owner)))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get("/api/documents/{id}/shares", fileId)
+                        .header("Authorization", bearer(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+
+        mockMvc.perform(delete("/api/shares/{id}", shareId)
+                        .header("Authorization", bearer(owner)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/documents/{id}/shares", fileId)
+                        .header("Authorization", bearer(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(newer.get("id").asLong()));
+        mockMvc.perform(get("/public/{token}", older.get("token").asText()))
+                .andExpect(status().isGone());
+        mockMvc.perform(get("/public/{token}", newer.get("token").asText()))
+                .andExpect(status().isOk());
+    }
+
+    private JsonNode createPublicShare(String owner, long fileId) throws Exception {
+        return json(mockMvc.perform(post("/api/documents/{id}/shares", fileId)
+                        .header("Authorization", bearer(owner))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permission\":\"VIEW\"}"))
+                .andExpect(status().isCreated()).andReturn());
+    }
+
+    @Test
     void viewShareDoesNotLeakCredentialsAndCannotBeDownloadedOrUsedByAnotherRecipient() throws Exception {
         String owner = register("owner@example.com");
         String recipient = register("recipient@example.com");

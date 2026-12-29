@@ -55,17 +55,27 @@ public class ShareController {
         return shareService.getActiveSharesForFile(fileId, ud.getUsername());
     }
 
-    @DeleteMapping("/api/documents/{fileId}/shares")
+    @DeleteMapping("/api/shares/{shareId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void revokeShare(
+            @PathVariable Long shareId,
+            @AuthenticationPrincipal UserDetails ud) {
+        shareService.revokeShare(shareId, ud.getUsername());
+    }
+
+    // Older clients identify only the file. Never guess which share to revoke.
+    @DeleteMapping("/api/documents/{fileId}/shares")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void revokeSingleShareForFile(
             @PathVariable Long fileId,
             @AuthenticationPrincipal UserDetails ud) {
-        // Find the active share for this file and revoke it
         List<ShareResponse> active = shareService.getActiveSharesForFile(fileId, ud.getUsername());
         if (active.isEmpty()) {
             throw new ApiException("No active share found for this document", HttpStatus.NOT_FOUND);
         }
-        // Assuming one active share as per requirements simplicity preference
+        if (active.size() > 1) {
+            throw new ApiException("Multiple shares exist. Specify the share ID to revoke.", HttpStatus.CONFLICT);
+        }
         shareService.revokeShare(active.get(0).getId(), ud.getUsername());
     }
 

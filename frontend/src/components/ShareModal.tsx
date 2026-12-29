@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { createShare, getSharesForFile, revokeShare, revokeShareForFile, type ShareItem } from '../api/shares'
+import { createShare, getSharesForFile, revokeShare, type ShareItem } from '../api/shares'
 import Icon from '../components/Icon'
 
 interface Props {
@@ -50,17 +50,12 @@ export default function ShareModal({ fileId, fileName, onClose }: Props) {
   }
 
   async function handleRevoke(shareId: number) {
+    setError('')
     try {
       await revokeShare(shareId)
       setShares((prev) => prev.filter((s) => s.id !== shareId))
     } catch {
-      // Fallback to revoke by file if needed (for one active share logic)
-      try {
-        await revokeShareForFile(fileId)
-        setShares([])
-      } catch {
-        setError('Failed to revoke share.')
-      }
+      setError('Failed to revoke share.')
     }
   }
 
