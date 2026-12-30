@@ -19,16 +19,16 @@ services:
   backend:
     build: .
     ports:
-      - "8081:8081"
+      - "8081:8080"
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      SERVER_PORT: 8081
       DB_URL: jdbc:postgresql://postgres:5432/clouddrive
       DB_USERNAME: postgres
       DB_PASSWORD: postgres
-      JWT_SECRET: ${JWT_SECRET:}  # REQUIRED — set via .env or environment
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env or the environment}
+      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:?Set ADMIN_JWT_SECRET in .env or the environment}
       JWT_EXPIRATION_MS: 86400000
       ALLOWED_ORIGINS: http://localhost:5173
       # File uploads — copy .env.example → .env and fill these in to enable uploads

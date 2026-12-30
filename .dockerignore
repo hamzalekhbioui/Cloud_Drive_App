@@ -1,0 +1,5 @@
+# The backend image needs only the Maven project and its sources.
+**
+!pom.xml
+!src/
+!src/**
