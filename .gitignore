@@ -44,6 +44,7 @@ project.zip
 .env
 frontend/.env
 .env.*
+!/.env.example
 frontend/.env.*
 *.pem
 *.p12
