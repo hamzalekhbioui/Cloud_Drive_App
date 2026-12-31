@@ -86,18 +86,34 @@ export const uploadMultipart = async (
   return data
 }
 
-/**
- * Upload a file directly to Azure via a pre-signed SAS URL.
- * Fallback to multipart if direct upload fails (e.g. CORS/Network issues).
- */
+/** A lost response may mean the file is already active. Retry only the same commit. */
+const commitUpload = async (uploadId: number): Promise<FileItem> => {
+  const url = `/files/upload/${uploadId}/commit`
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const { data } = await client.post<FileItem>(url)
+      return data
+    } catch (error) {
+      if (!axios.isAxiosError(error) || axios.isCancel(error)) throw error
+      const uncertain = error.response
+        ? [408, 502, 503, 504].includes(error.response.status)
+        : !!error.request
+      if (!uncertain) throw error
+      if (attempt > 0) {
+        throw new Error('Could not confirm the upload. Refresh your files before retrying.', { cause: error })
+      }
+    }
+  }
+}
+
 export const uploadFile = async (
   file: File,
   onProgress?: (pct: number) => void,
   teamId?: number
 ): Promise<FileItem> => {
+  // A lost begin response may leave a reservation whose ID we don't know.
+  const { data: target } = await requestUploadTarget(file, teamId)
   try {
-    const { data: target } = await requestUploadTarget(file, teamId)
-
     await axios.put(target.writeUrl, file, {
       headers: {
         'x-ms-blob-type': 'BlockBlob',
@@ -108,19 +124,11 @@ export const uploadFile = async (
         if (onProgress && e.total) onProgress(Math.round((e.loaded * 100) / e.total))
       },
     })
-
-    const { data } = await client.post<FileItem>(`/files/upload/${target.uploadId}/commit`)
-    return data
-  } catch (err: unknown) {
-    const error = err as { response?: unknown; request?: unknown; config?: { url?: string }; message?: string }
-    // If it's a CORS error (no response) or Azure-specific error, try the legacy multipart upload
-    const isNetworkOrCorsError = !error.response && error.request
-    const isAzureError = error.config?.url?.includes('blob.core.windows.net')
-
-    if (isNetworkOrCorsError || isAzureError) {
-      console.warn('Direct upload failed (possibly CORS). Falling back to multipart proxy upload.', err)
-      return uploadMultipart(file, onProgress, teamId)
-    }
-    throw err
+  } catch (error) {
+    // Multipart reserves quota again, so wait for confirmed release of this reservation.
+    const cancellation = await client.delete<void>(`/files/upload/${target.uploadId}`)
+    if (cancellation.status !== 204 || axios.isCancel(error) || !axios.isAxiosError(error)) throw error
+    return uploadMultipart(file, onProgress, teamId)
   }
+  return commitUpload(target.uploadId)
 }

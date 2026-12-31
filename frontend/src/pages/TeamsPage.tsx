@@ -81,7 +81,7 @@ export default function TeamsPage() {
       const response = (err as { response?: { status?: number; data?: { message?: string } } }).response
       setError(response?.status === 413
         ? 'This file exceeds your plan’s maximum upload size.'
-        : response?.data?.message || 'Upload failed.')
+        : response?.data?.message || (err instanceof Error ? err.message : 'Upload failed.'))
     } finally {
       setUploading(false)
     }

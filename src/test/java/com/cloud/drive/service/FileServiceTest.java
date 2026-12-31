@@ -21,6 +21,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -344,6 +345,55 @@ class FileServiceTest {
         verify(storageService).verifyContentAndSetHeaders(
                 "uuid-report.pdf", "application/pdf", "report.pdf");
         verify(storageService, never()).delete(anyString());
+    }
+
+    @Test
+    void commitUpload_ownerRetryRefreshesOnlyTheResponse() {
+        FileEntity active = ownedFile();
+        active.setStatus("ACTIVE");
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(active));
+        when(storageService.createReadUrl("uuid-report.pdf", false, Duration.ofMinutes(15)))
+                .thenReturn("https://blob/fresh-url");
+
+        FileResponseDto result = fileService.commitUpload(42L, OWNER);
+
+        assertThat(result.getId()).isEqualTo(42L);
+        assertThat(result.getUrl()).isEqualTo("https://blob/fresh-url");
+        assertThat(active.getUrl()).isEqualTo("https://blob/old-url");
+        verify(storageService).createReadUrl("uuid-report.pdf", false, Duration.ofMinutes(15));
+        verify(fileRepository).lockAvailableFile(42L);
+        verifyNoMoreInteractions(storageService, fileRepository);
+        verifyNoInteractions(subscriptionService);
+    }
+
+    @Test
+    void commitUpload_cannotReplayTrashedFile() {
+        FileEntity trashed = ownedFile();
+        trashed.setStatus("ACTIVE");
+        trashed.setDeletedAt(LocalDateTime.now());
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(trashed));
+
+        assertThatThrownBy(() -> fileService.commitUpload(42L, OWNER))
+                .isInstanceOf(ApiException.class)
+                .hasFieldOrPropertyWithValue("status", HttpStatus.CONFLICT);
+        verifyNoInteractions(storageService, subscriptionService);
+    }
+
+    @Test
+    void commitUpload_teamAdminCannotReplayAnotherMembersActiveFile() {
+        FileEntity active = ownedFile();
+        active.setStatus("ACTIVE");
+        active.setTeamId(8L);
+        TeamMember admin = new TeamMember();
+        admin.setRole("ADMIN");
+        admin.setStatus("ACTIVE");
+        when(teamMemberRepository.findByTeamIdAndUserEmail(8L, OTHER_USER)).thenReturn(Optional.of(admin));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(active));
+
+        assertThatThrownBy(() -> fileService.commitUpload(42L, OTHER_USER))
+                .isInstanceOf(ApiException.class)
+                .hasFieldOrPropertyWithValue("status", HttpStatus.CONFLICT);
+        verifyNoInteractions(storageService, subscriptionService);
     }
 
     @Test

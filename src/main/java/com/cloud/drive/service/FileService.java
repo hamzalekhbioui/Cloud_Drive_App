@@ -171,6 +171,12 @@ public class FileService {
     @Transactional(noRollbackFor = RejectedUpload.class)
     public FileResponseDto commitUpload(Long fileId, String userId) {
         FileEntity f = authorize(fileId, userId, FileAction.COMMIT);
+        // A lost response can bring the uploader back after the first commit succeeded.
+        if (STATUS_ACTIVE.equals(f.getStatus()) && f.getDeletedAt() == null && userId.equals(f.getUserId())) {
+            FileResponseDto dto = mapToDto(f);
+            dto.setUrl(storageService.createReadUrl(f.getBlobFileName(), false, Duration.ofMinutes(15)));
+            return dto;
+        }
         if (!STATUS_PENDING.equals(f.getStatus())) {
             throw new ApiException("Invalid commit — file is not in PENDING status", HttpStatus.CONFLICT);
         }
@@ -193,8 +199,7 @@ public class FileService {
         f.setStatus(STATUS_ACTIVE);
         f.setUploadExpiresAt(null);
         f.setUrl(storageService.createReadUrl(f.getBlobFileName(), false, Duration.ofMinutes(15)));
-        FileResponseDto dto = mapToDto(fileRepository.save(f));
-        return dto;
+        return mapToDto(fileRepository.save(f));
     }
 
     @Transactional
