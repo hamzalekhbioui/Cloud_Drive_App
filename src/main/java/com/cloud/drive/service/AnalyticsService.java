@@ -40,7 +40,7 @@ public class AnalyticsService {
         long storageLimit = subscriptionService.getStorageLimitBytes(userId);
         long files = fileRepository.countByUserIdAndDeletedAtIsNull(userId);
         double pct = storageLimit > 0 ? (used * 100.0) / storageLimit : 0;
-        return new OverviewDto(used, storageLimit, pct, storageLimit - used, files);
+        return new OverviewDto(used, storageLimit, pct, Math.max(0, storageLimit - used), files);
     }
 
     // ── Breakdown ─────────────────────────────────────────────────────────

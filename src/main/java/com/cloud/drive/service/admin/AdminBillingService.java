@@ -5,6 +5,7 @@ import com.cloud.drive.exception.ApiException;
 import com.cloud.drive.model.*;
 import com.cloud.drive.repository.*;
 import com.cloud.drive.security.admin.AdminPrincipal;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
@@ -15,16 +16,20 @@ import java.time.LocalDateTime;
 
 @Service
 public class AdminBillingService {
+    public record SubscriptionChanged(String userEmail) {}
+
     private final SubscriptionRepository subscriptionRepository;
     private final PlanRepository planRepository;
     private final AdminAuditService auditService;
+    private final ApplicationEventPublisher events;
 
     public AdminBillingService(SubscriptionRepository subscriptionRepository,
                                PlanRepository planRepository,
-                               AdminAuditService auditService) {
+                               AdminAuditService auditService, ApplicationEventPublisher events) {
         this.subscriptionRepository = subscriptionRepository;
         this.planRepository = planRepository;
         this.auditService = auditService;
+        this.events = events;
     }
 
     @Transactional(readOnly = true)
@@ -50,7 +55,14 @@ public class AdminBillingService {
         subscription.setPlanRecord(plan);
         subscription.setStatus(SubscriptionStatus.ACTIVE);
         subscription.setCancelAtPeriodEnd(false);
-        return toSubscriptionDto(subscriptionRepository.save(subscription));
+        LocalDateTime now = LocalDateTime.now();
+        if (subscription.getEndDate() != null && !subscription.getEndDate().isAfter(now)) {
+            subscription.setEndDate(null);
+        }
+        if (subscription.getCurrentPeriodEnd() != null && !subscription.getCurrentPeriodEnd().isAfter(now)) {
+            subscription.setCurrentPeriodEnd(null);
+        }
+        return saveChange(subscription);
     }
 
     @Transactional
@@ -66,8 +78,10 @@ public class AdminBillingService {
         Subscription subscription = findSubscriptionForUpdate(userId);
         record(admin, AdminAuditActions.SUBSCRIPTION_EXTEND, "USER", userId,
                 "{\"userId\":\"" + userId + "\",\"days\":" + days + "}", ip);
-        LocalDateTime base = subscription.getCurrentPeriodEnd() != null
-                ? subscription.getCurrentPeriodEnd() : LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime base = subscription.getCurrentPeriodEnd();
+        if (base == null) base = subscription.getEndDate();
+        if (base == null || base.isBefore(now)) base = now;
         LocalDateTime extended = base.plusDays(days);
         subscription.setCurrentPeriodEnd(extended);
         subscription.setEndDate(extended);
@@ -75,7 +89,7 @@ public class AdminBillingService {
         if (subscription.getStatusValue() == SubscriptionStatus.CANCELLED) {
             subscription.setStatus(SubscriptionStatus.ACTIVE);
         }
-        return toSubscriptionDto(subscriptionRepository.save(subscription));
+        return saveChange(subscription);
     }
 
     @Transactional
@@ -89,7 +103,13 @@ public class AdminBillingService {
         record(admin, AdminAuditActions.SUBSCRIPTION_CANCEL, "USER", userId,
                 "{\"userId\":\"" + userId + "\"}", ip);
         subscription.cancelNow(LocalDateTime.now());
-        return toSubscriptionDto(subscriptionRepository.save(subscription));
+        return saveChange(subscription);
+    }
+
+    private AdminSubscriptionDto saveChange(Subscription subscription) {
+        Subscription saved = subscriptionRepository.save(subscription);
+        events.publishEvent(new SubscriptionChanged(saved.getUserEmail()));
+        return toSubscriptionDto(saved);
     }
 
     private Subscription findSubscriptionForUpdate(String userId) {

@@ -15,3 +15,18 @@ Once the API starts, open [the health endpoint](http://localhost:8081/health) an
 
 Use `docker compose logs backend` to diagnose startup issues and `docker compose down` to stop the services while retaining the database volume.
 
+## Subscription limits
+
+The user-facing subscription API reports the effective plan and the stored lifecycle status. The admin API keeps the assigned plan visible after cancellation.
+
+| Status | Effective limits |
+| --- | --- |
+| `ACTIVE`, `TRIALING` | Assigned plan until the earlier of the subscription end and the current period end. With neither date, access continues unless cancellation is scheduled. |
+| `CANCELLED` | Assigned plan only while a recorded term remains. Admin cancellation ends access to paid limits immediately. |
+| `PAST_DUE` | FREE immediately by default. Set `SUBSCRIPTION_PAST_DUE_GRACE_DAYS` to a positive number of days to allow grace after the current period ends. Grace requires a period end and cannot extend past an explicit subscription end. |
+| `PAUSED`, `UNPAID`, `INCOMPLETE`, `INCOMPLETE_EXPIRED`, or no subscription | FREE |
+
+Downgrades preserve existing files, storage usage, teams and members. New uploads must fit both the file and storage limits. Team creation and membership use the owner's limits. Pending invites count toward new invitations, and acceptance requires an available active seat.
+
+Rate limits refresh at the term deadline or within five minutes. Admin changes invalidate the affected user's bucket on the API instance handling the change as soon as the transaction commits.
+

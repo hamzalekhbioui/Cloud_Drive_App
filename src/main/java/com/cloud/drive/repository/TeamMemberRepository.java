@@ -8,6 +8,7 @@ import java.util.Optional;
 
 public interface TeamMemberRepository extends JpaRepository<TeamMember, Long> {
     List<TeamMember> findByTeamId(Long teamId);
+    long countByTeamIdAndStatusIn(Long teamId, List<String> statuses);
     List<TeamMember> findByTeamIdIn(List<Long> teamIds);
     List<TeamMember> findByUserEmailAndStatus(String userEmail, String status);
     Optional<TeamMember> findByInviteToken(String inviteToken);

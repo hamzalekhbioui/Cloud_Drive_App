@@ -3,10 +3,8 @@ package com.cloud.drive.service;
 import com.cloud.drive.dto.subscription.SubscriptionResponse;
 import com.cloud.drive.exception.ApiException;
 import com.cloud.drive.model.Subscription;
-import com.cloud.drive.model.Plan;
-import com.cloud.drive.model.SubscriptionStatus;
-import com.cloud.drive.repository.PlanRepository;
 import com.cloud.drive.repository.SubscriptionRepository;
+import com.cloud.drive.service.EntitlementService.Entitlements;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -22,18 +20,18 @@ public class SubscriptionService {
     private static final Logger log = LoggerFactory.getLogger(SubscriptionService.class);
 
     private final SubscriptionRepository subRepo;
-    private final PlanRepository planRepo;
+    private final EntitlementService entitlements;
 
-    public SubscriptionService(SubscriptionRepository subRepo, PlanRepository planRepo) {
+    public SubscriptionService(SubscriptionRepository subRepo, EntitlementService entitlements) {
         this.subRepo = subRepo;
-        this.planRepo = planRepo;
+        this.entitlements = entitlements;
     }
 
     /** Returns the user's subscription, creating a FREE one if none exists. */
     @Transactional
     public SubscriptionResponse getSubscription(String userEmail) {
         Subscription sub = subRepo.findByUserEmail(userEmail).orElseGet(() -> createFree(userEmail));
-        return toResponse(sub, userEmail);
+        return toResponse(sub);
     }
 
     // ── atomic quota operations ─────────────────────────────────────────────
@@ -51,15 +49,15 @@ public class SubscriptionService {
         }
         Subscription sub = subRepo.findForUpdate(userEmail)
                 .orElseGet(() -> createFree(userEmail));
-        Plan plan = resolvePlan(sub);
-        long max = plan.getMaxFileSizeBytes();
+        Entitlements limits = entitlements.resolve(sub);
+        long max = limits.maxFileSizeBytes();
         if (max > 0 && declaredBytes > max) {
             throw new ApiException("File exceeds the maximum size allowed by your plan.",
                     HttpStatus.PAYLOAD_TOO_LARGE);
         }
-        if (declaredBytes > plan.getStorageLimitBytes() - sub.getUsedBytes()) {
+        if (declaredBytes > limits.storageLimitBytes() - sub.getUsedBytes()) {
             throw new ApiException(
-                    "Storage quota exceeded for the " + plan.getSlug() + " plan. Permanently delete some files to free up space.",
+                    "Storage quota exceeded for the " + limits.plan() + " plan. Permanently delete some files to free up space.",
                     HttpStatus.PAYMENT_REQUIRED);
         }
         sub.reserve(declaredBytes);
@@ -89,19 +87,14 @@ public class SubscriptionService {
     }
 
     public long getStorageLimitBytes(String userEmail) {
-        return subRepo.findByUserEmail(userEmail)
-                .map(this::resolvePlan)
-                .map(Plan::getStorageLimitBytes)
-                .orElseGet(() -> planRepo.findBySlug("FREE")
-                        .map(Plan::getStorageLimitBytes)
-                        .orElseThrow(() -> new ApiException("FREE plan is not configured", HttpStatus.INTERNAL_SERVER_ERROR)));
+        return entitlements.forUser(userEmail).storageLimitBytes();
     }
 
     @Transactional
-    public Plan getPlanForUser(String userEmail) {
-        Subscription subscription = subRepo.findByUserEmail(userEmail)
+    public Entitlements getEntitlementsForUpdate(String userEmail) {
+        Subscription subscription = subRepo.findForUpdate(userEmail)
                 .orElseGet(() -> createFree(userEmail));
-        return resolvePlan(subscription);
+        return entitlements.resolve(subscription);
     }
 
     @Transactional(readOnly = true)
@@ -130,20 +123,19 @@ public class SubscriptionService {
     private Subscription createFree(String userEmail) {
         Subscription s = new Subscription();
         s.setUserEmail(userEmail);
-        s.setPlan("FREE");
-        s.setPlanRecord(planRepo.findBySlug("FREE")
-                .orElseThrow(() -> new ApiException("FREE plan is not configured", HttpStatus.INTERNAL_SERVER_ERROR)));
+        s.setPlanRecord(entitlements.freePlan());
         s.setStatus("ACTIVE");
         s.setStartDate(LocalDateTime.now());
         return subRepo.save(s);
     }
 
-    private SubscriptionResponse toResponse(Subscription sub, String userEmail) {
+    private SubscriptionResponse toResponse(Subscription sub) {
+        Entitlements limits = entitlements.resolve(sub);
         long used  = sub.getUsedBytes();
-        long limit = resolvePlan(sub).getStorageLimitBytes();
+        long limit = limits.storageLimitBytes();
 
         SubscriptionResponse r = new SubscriptionResponse();
-        r.setPlan(sub.getPlan());
+        r.setPlan(limits.plan());
         r.setStatus(sub.getStatus());
         r.setStorageLimitBytes(limit);
         r.setStorageUsedBytes(used);
@@ -155,17 +147,5 @@ public class SubscriptionService {
         r.setCurrentPeriodEnd(sub.getCurrentPeriodEnd());
         r.setCancelAtPeriodEnd(sub.isCancelAtPeriodEnd());
         return r;
-    }
-
-    private Plan resolvePlan(Subscription subscription) {
-        if (subscription.getPlanRecord() != null) return subscription.getPlanRecord();
-        Plan plan = findPlanForCompatibility(subscription.getPlan());
-        subscription.setPlanRecord(plan);
-        return plan;
-    }
-
-    private Plan findPlanForCompatibility(String slug) {
-        return planRepo.findBySlug(slug.toUpperCase())
-                .orElseThrow(() -> new ApiException("Plan not found: " + slug, HttpStatus.INTERNAL_SERVER_ERROR));
     }
 }

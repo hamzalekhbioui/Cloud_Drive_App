@@ -10,7 +10,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,6 +24,7 @@ class AdminBillingServiceTest {
     @Mock private SubscriptionRepository subscriptionRepository;
     @Mock private PlanRepository planRepository;
     @Mock private AdminAuditService auditService;
+    @Mock private ApplicationEventPublisher events;
 
     @InjectMocks private AdminBillingService service;
 
@@ -35,6 +38,8 @@ class AdminBillingServiceTest {
         subscription.setId(8L);
         subscription.setUserEmail("owner@example.com");
         subscription.setPlanRecord(plan);
+        subscription.setCurrentPeriodEnd(LocalDateTime.now().minusMonths(1));
+        subscription.cancelNow(null);
 
         Plan business = new Plan();
         business.setId(3L);
@@ -49,7 +54,28 @@ class AdminBillingServiceTest {
         assertThat(subscription.getPlan()).isEqualTo("BUSINESS");
         assertThat(subscription.getPlanRecord()).isSameAs(business);
         assertThat(result.getPlan()).isEqualTo("BUSINESS");
+        assertThat(result.getStatus()).isEqualTo("ACTIVE");
+        assertThat(result.getEndDate()).isNull();
+        assertThat(result.getCurrentPeriodEnd()).isNull();
+        verify(events).publishEvent(new AdminBillingService.SubscriptionChanged("owner@example.com"));
         verify(subscriptionRepository).save(subscription);
+    }
+
+    @Test
+    void extendingAnExpiredSubscriptionStartsFromNow() {
+        Subscription subscription = new Subscription();
+        subscription.setUserEmail("owner@example.com");
+        subscription.setCurrentPeriodEnd(LocalDateTime.now().minusMonths(1));
+        subscription.cancelNow(LocalDateTime.now().minusMonths(1));
+        when(subscriptionRepository.findForUpdate(subscription.getUserEmail())).thenReturn(Optional.of(subscription));
+        when(subscriptionRepository.save(subscription)).thenReturn(subscription);
+
+        LocalDateTime before = LocalDateTime.now();
+        var result = service.extendSubscription(subscription.getUserEmail(), 3);
+
+        assertThat(result.getEndDate()).isBetween(before.plusDays(3), LocalDateTime.now().plusDays(3));
+        assertThat(result.getCurrentPeriodEnd()).isEqualTo(result.getEndDate());
+        assertThat(result.getStatus()).isEqualTo("ACTIVE");
     }
 
     @Test
