@@ -242,6 +242,54 @@ class CriticalSecurityE2ETest {
     }
 
     @Test
+    void retryingCommitReturnsTheSameFileAndChargesQuotaOnce() throws Exception {
+        String email = "retry@example.com";
+        String owner = register(email);
+        String other = register("other@example.com");
+        UploadedFile uploaded = upload(owner, "pixel.png", PNG, null);
+
+        mockMvc.perform(post("/api/files/upload/{id}/commit", uploaded.id())
+                        .header("Authorization", bearer(other)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/files/upload/{id}/commit", uploaded.id())
+                        .header("Authorization", bearer(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(uploaded.id()))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.url").isNotEmpty());
+        mockMvc.perform(delete("/api/files/upload/{id}", uploaded.id())
+                        .header("Authorization", bearer(owner)))
+                .andExpect(status().isConflict());
+        assertThat(fileRepository.count()).isOne();
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+    }
+
+    @Test
+    void cancellingAfterLostPutResponseReleasesQuotaBeforeMultipartFallback() throws Exception {
+        String email = "fallback@example.com";
+        String owner = register(email);
+        JsonNode target = beginUpload(owner, "pixel.png", PNG.length, null);
+        putBlob(target.get("writeUrl").asText(), PNG, "image/png");
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+
+        mockMvc.perform(delete("/api/files/upload/{id}", target.get("uploadId").asLong())
+                        .header("Authorization", bearer(owner)))
+                .andExpect(status().isNoContent());
+        assertThat(fileRepository.count()).isZero();
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isZero();
+        assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
+                .getBlobClient(target.get("blobKey").asText()).exists()).isFalse();
+
+        mockMvc.perform(multipart("/api/files/upload")
+                        .file(new MockMultipartFile("file", "pixel.png", "image/png", PNG))
+                        .header("Authorization", bearer(owner)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
+        assertThat(fileRepository.count()).isOne();
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+    }
+
+    @Test
     void forgedUploadSizeIsRejectedAndCompensatedInStorageAndQuota() throws Exception {
         String owner = register("owner@example.com");
         JsonNode target = beginUpload(owner, "forged.txt", 12, null);
