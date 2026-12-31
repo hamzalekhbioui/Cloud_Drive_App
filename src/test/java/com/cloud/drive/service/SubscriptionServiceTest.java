@@ -49,15 +49,38 @@ class SubscriptionServiceTest {
     }
 
     @Test
-    void enforceStorageQuota_throwsPaymentRequired_whenUploadExceedsPlanLimit() {
+    void reserveQuota_throwsPaymentRequired_whenUploadExceedsPlanLimit() {
         Subscription sub = subscription("FREE");
         sub.setUsedBytes(5L * 1024 * 1024 * 1024 - 1);
         when(planRepo.findBySlug("FREE")).thenReturn(Optional.of(plan("FREE", 5L * 1024 * 1024 * 1024)));
         when(subRepo.findForUpdate(EMAIL)).thenReturn(Optional.of(sub));
 
-        assertThatThrownBy(() -> subscriptionService.enforceStorageQuota(EMAIL, 2))
+        assertThatThrownBy(() -> subscriptionService.reserveQuota(EMAIL, 2))
                 .isInstanceOf(ApiException.class)
                 .hasFieldOrPropertyWithValue("status", HttpStatus.PAYMENT_REQUIRED);
+    }
+
+    @Test
+    void reserveQuota_rejectsOversizedFileWithoutChangingUsage() {
+        Subscription sub = subscription("FREE");
+        Plan plan = plan("FREE", 1000);
+        plan.setMaxFileSizeBytes(100);
+        sub.setPlanRecord(plan);
+        when(subRepo.findForUpdate(EMAIL)).thenReturn(Optional.of(sub));
+
+        assertThatThrownBy(() -> subscriptionService.reserveQuota(EMAIL, 101))
+                .isInstanceOf(ApiException.class)
+                .hasFieldOrPropertyWithValue("status", HttpStatus.PAYLOAD_TOO_LARGE);
+        assertThat(sub.getUsedBytes()).isZero();
+        verify(subRepo, never()).save(any());
+    }
+
+    @Test
+    void reserveQuota_rejectsNegativeSizesBeforeProvisioning() {
+        assertThatThrownBy(() -> subscriptionService.reserveQuota(EMAIL, -1))
+                .isInstanceOf(ApiException.class)
+                .hasFieldOrPropertyWithValue("status", HttpStatus.BAD_REQUEST);
+        verify(subRepo, never()).findForUpdate(anyString());
     }
 
     @Test

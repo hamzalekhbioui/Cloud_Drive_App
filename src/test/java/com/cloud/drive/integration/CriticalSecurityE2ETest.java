@@ -4,6 +4,7 @@ import com.azure.storage.blob.BlobServiceClient;
 import com.cloud.drive.model.FileEntity;
 import com.cloud.drive.repository.FileRepository;
 import com.cloud.drive.repository.SubscriptionRepository;
+import com.cloud.drive.service.FileService;
 import com.cloud.drive.service.SubscriptionService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -12,13 +13,16 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
@@ -26,6 +30,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -36,9 +42,11 @@ import java.util.Base64;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -101,6 +109,7 @@ class CriticalSecurityE2ETest {
     @Autowired private ObjectMapper objectMapper;
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private FileRepository fileRepository;
+    @Autowired private FileService fileService;
     @Autowired private SubscriptionRepository subscriptionRepository;
     @Autowired private SubscriptionService subscriptionService;
     @Autowired private BlobServiceClient blobServiceClient;
@@ -112,6 +121,62 @@ class CriticalSecurityE2ETest {
     @BeforeEach
     void resetDatabase() {
         jdbcTemplate.execute("TRUNCATE TABLE users, files, teams, subscriptions RESTART IDENTITY CASCADE");
+    }
+
+    @Test
+    void multipartUploadCommitsOnceAndFailedTransferPreservesExistingQuota() throws Exception {
+        String email = "multipart@example.com";
+        String owner = register(email);
+        JsonNode uploaded = json(mockMvc.perform(multipart("/api/files/upload")
+                        .file(new MockMultipartFile("file", "pixel.png", "image/png", PNG))
+                        .header("Authorization", bearer(owner)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("ACTIVE")).andReturn());
+        FileEntity stored = fileRepository.findById(uploaded.get("id").asLong()).orElseThrow();
+        assertThat(stored.getUploadExpiresAt()).isNull();
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+        assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
+                .getBlobClient(stored.getBlobFileName()).downloadContent().toBytes()).isEqualTo(PNG);
+
+        MockMultipartFile broken = new MockMultipartFile("file", "broken.png", "image/png", PNG) {
+            private int reads;
+
+            @Override
+            public InputStream getInputStream() throws IOException {
+                if (++reads == 1) return super.getInputStream(); // MIME detection
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                assertThat(fileRepository.findByUserIdAndStatusAndDeletedAtIsNull(email, "PENDING")).hasSize(1);
+                assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(2L * PNG.length);
+                throw new IOException("Multipart stream failed");
+            }
+        };
+        assertThatThrownBy(() -> fileService.uploadFile(broken, email, null))
+                .isInstanceOf(IOException.class).hasMessage("Multipart stream failed");
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+        assertThat(fileRepository.findAll()).extracting(FileEntity::getId).containsExactly(stored.getId());
+    }
+
+    @Test
+    void multipartActivationFailureRemovesUploadedBlobAndReservation() throws Exception {
+        String email = "activation@example.com";
+        register(email);
+        MockMultipartFile file = new MockMultipartFile("file", "reject.png", "image/png", PNG);
+        // Force a real PostgreSQL failure on activation, after Azurite accepted the upload.
+        jdbcTemplate.execute("""
+                ALTER TABLE files ADD CONSTRAINT test_reject_activation
+                CHECK (original_file_name <> 'reject.png' OR status <> 'ACTIVE')
+                """);
+        try {
+            assertThatThrownBy(() -> fileService.uploadFile(file, email, null))
+                    .isInstanceOf(DataIntegrityViolationException.class)
+                    .hasStackTraceContaining("test_reject_activation");
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE files DROP CONSTRAINT test_reject_activation");
+        }
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isZero();
+        assertThat(fileRepository.count()).isZero();
+        assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME).listBlobs().stream()
+                .noneMatch(blob -> blob.getName().startsWith(email + "/"))).isTrue();
     }
 
     @Test
