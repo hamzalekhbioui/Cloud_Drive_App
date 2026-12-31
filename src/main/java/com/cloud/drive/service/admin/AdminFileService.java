@@ -6,7 +6,7 @@ import com.cloud.drive.model.FileEntity;
 import com.cloud.drive.model.FileShare;
 import com.cloud.drive.model.Team;
 import com.cloud.drive.repository.*;
-import com.cloud.drive.service.BlobStorageService;
+import com.cloud.drive.service.FilePurgeService;
 import com.cloud.drive.security.admin.AdminPrincipal;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -25,18 +25,18 @@ public class AdminFileService {
     private final FileRepository fileRepository;
     private final FileShareRepository shareRepository;
     private final TeamRepository teamRepository;
-    private final BlobStorageService blobStorageService;
+    private final FilePurgeService filePurgeService;
     private final AdminAuditService auditService;
 
     public AdminFileService(FileRepository fileRepository,
                             FileShareRepository shareRepository,
                             TeamRepository teamRepository,
-                            BlobStorageService blobStorageService,
+                            FilePurgeService filePurgeService,
                             AdminAuditService auditService) {
         this.fileRepository = fileRepository;
         this.shareRepository = shareRepository;
         this.teamRepository = teamRepository;
-        this.blobStorageService = blobStorageService;
+        this.filePurgeService = filePurgeService;
         this.auditService = auditService;
     }
 
@@ -103,11 +103,7 @@ public class AdminFileService {
     public void purge(Long fileId, AdminPrincipal admin, String ip) {
         FileEntity file = findFile(fileId);
         record(admin, AdminAuditActions.FILE_PURGE, "FILE", fileId, "{\"fileId\":" + fileId + "}", ip);
-        if (file.getBlobFileName() != null && !file.getBlobFileName().isBlank()) {
-            blobStorageService.deleteFile(file.getBlobFileName());
-        }
-        shareRepository.deleteByFileId(file.getId());
-        fileRepository.delete(file);
+        filePurgeService.purgeLocked(file);
     }
 
     @Transactional(readOnly = true)

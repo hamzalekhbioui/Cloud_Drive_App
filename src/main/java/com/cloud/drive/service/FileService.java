@@ -48,6 +48,7 @@ public class FileService {
     private final TeamMemberRepository teamMemberRepository;
     private final SubscriptionService subscriptionService;
     private final MultipartUploadTransactions multipartUploads;
+    private final FilePurgeService filePurgeService;
 
     public FileService(BlobStorageService blobStorageService,
                        StorageService storageService,
@@ -55,7 +56,8 @@ public class FileService {
                        FolderRepository folderRepository,
                        TeamMemberRepository teamMemberRepository,
                        SubscriptionService subscriptionService,
-                       MultipartUploadTransactions multipartUploads) {
+                       MultipartUploadTransactions multipartUploads,
+                       FilePurgeService filePurgeService) {
         this.blobStorageService = blobStorageService;
         this.storageService = storageService;
         this.fileRepository = fileRepository;
@@ -63,6 +65,7 @@ public class FileService {
         this.teamMemberRepository = teamMemberRepository;
         this.subscriptionService = subscriptionService;
         this.multipartUploads = multipartUploads;
+        this.filePurgeService = filePurgeService;
     }
 
     // ── legacy multipart upload (retained for backward compatibility) ──────
@@ -284,13 +287,7 @@ public class FileService {
     @Transactional
     public void permanentlyDeleteFile(Long fileId, String userId) {
         FileEntity file = authorize(fileId, userId, FileAction.PURGE);
-        permanentlyDeleteEntity(file);
-    }
-
-    private void permanentlyDeleteEntity(FileEntity file) {
-        blobStorageService.deleteFile(file.getBlobFileName());
-        fileRepository.delete(file);
-        releaseReservedQuota(file);
+        filePurgeService.purgeLocked(file);
     }
 
     @Transactional

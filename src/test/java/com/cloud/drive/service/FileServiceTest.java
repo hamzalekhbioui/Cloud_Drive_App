@@ -44,6 +44,7 @@ class FileServiceTest {
     @Mock private TeamMemberRepository teamMemberRepository;
     @Mock private StorageService storageService;
     @Mock private MultipartUploadTransactions multipartUploads;
+    @Mock private FilePurgeService filePurgeService;
 
     @InjectMocks private FileService fileService;
 
@@ -176,14 +177,13 @@ class FileServiceTest {
     }
 
     @Test
-    void permanentlyDelete_removesBlobAndEntity() {
+    void permanentlyDelete_delegatesAuthorizedFileToSharedPurge() {
         FileEntity file = ownedFile();
         when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
 
         fileService.permanentlyDeleteFile(42L, OWNER);
 
-        verify(blobStorageService).deleteFile("uuid-report.pdf");
-        verify(fileRepository).delete(file);
+        verify(filePurgeService).purgeLocked(file);
     }
 
     @Test

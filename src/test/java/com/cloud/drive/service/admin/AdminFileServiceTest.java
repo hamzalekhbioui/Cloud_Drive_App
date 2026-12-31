@@ -3,7 +3,7 @@ package com.cloud.drive.service.admin;
 import com.cloud.drive.exception.ApiException;
 import com.cloud.drive.model.FileEntity;
 import com.cloud.drive.repository.*;
-import com.cloud.drive.service.BlobStorageService;
+import com.cloud.drive.service.FilePurgeService;
 import com.cloud.drive.security.admin.AdminPrincipal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,7 +26,7 @@ class AdminFileServiceTest {
     @Mock private FileRepository fileRepository;
     @Mock private FileShareRepository shareRepository;
     @Mock private TeamRepository teamRepository;
-    @Mock private BlobStorageService blobStorageService;
+    @Mock private FilePurgeService filePurgeService;
     @Mock private AdminAuditService auditService;
 
     @InjectMocks private AdminFileService service;
@@ -41,18 +41,17 @@ class AdminFileServiceTest {
         assertThat(file.getDeletedAt()).isNotNull();
         service.restore(7L);
         assertThat(file.getDeletedAt()).isNull();
+        verifyNoInteractions(filePurgeService);
     }
 
     @Test
-    void purge_removesBlobSharesAndFile() {
+    void purge_delegatesLockedFileToSharedPurge() {
         FileEntity file = file();
         when(fileRepository.lockAvailableFile(7L)).thenReturn(Optional.of(file));
 
         service.purge(7L);
 
-        verify(blobStorageService).deleteFile("blob-key");
-        verify(shareRepository).deleteByFileId(7L);
-        verify(fileRepository).delete(file);
+        verify(filePurgeService).purgeLocked(file);
     }
 
     @Test
@@ -63,9 +62,11 @@ class AdminFileServiceTest {
 
         service.purge(7L, admin, "10.0.0.1");
 
-        verify(auditService).record(admin, AdminAuditActions.FILE_PURGE, "FILE", "7",
+        var order = inOrder(auditService, filePurgeService);
+        order.verify(auditService).record(admin, AdminAuditActions.FILE_PURGE, "FILE", "7",
                 "{\"fileId\":7}", "10.0.0.1");
-        verify(auditService, times(1)).record(any(), any(), any(), any(), any(), any());
+        order.verify(filePurgeService).purgeLocked(file);
+        verifyNoMoreInteractions(auditService, filePurgeService);
     }
 
     @Test
@@ -74,6 +75,7 @@ class AdminFileServiceTest {
         assertThatThrownBy(() -> service.purge(7L))
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("File not found");
+        verifyNoInteractions(filePurgeService, auditService);
     }
 
     @Test
