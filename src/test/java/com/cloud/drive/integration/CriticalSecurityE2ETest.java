@@ -10,6 +10,7 @@ import com.cloud.drive.service.FileCleanupService;
 import com.cloud.drive.service.FilePurgeService;
 import com.cloud.drive.service.FileService;
 import com.cloud.drive.service.SubscriptionService;
+import com.cloud.drive.service.admin.AdminBillingService;
 import com.cloud.drive.service.admin.AdminFileService;
 import com.cloud.drive.storage.StorageService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -133,6 +134,7 @@ class CriticalSecurityE2ETest {
     @Autowired private StorageService storage;
     @Autowired private SubscriptionRepository subscriptionRepository;
     @Autowired private SubscriptionService subscriptionService;
+    @Autowired private AdminBillingService billing;
     @Autowired private BlobServiceClient blobServiceClient;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -497,6 +499,52 @@ class CriticalSecurityE2ETest {
         cleanup.cleanupExpiredUploads();
         assertThat(fileRepository.findById(id)).isEmpty();
         assertThat(subscriptionService.getStorageUsedBytes(email)).isZero();
+    }
+
+    @Test
+    void cancellingProKeepsExistingFilesReadableAndBlocksNewConsumptionAboveFreeLimits() throws Exception {
+        String email = "downgrade@example.com";
+        String token = register(email);
+        long freeLimit = subscriptionService.getSubscription(email).getStorageLimitBytes();
+        Long proId = jdbcTemplate.queryForObject("SELECT id FROM plans WHERE slug = 'PRO'", Long.class);
+        billing.overridePlan(email, proId);
+        UploadedFile file = upload(token, "existing.png", PNG, null);
+        // Model the rest of the account's data without transferring gigabytes through Azurite.
+        jdbcTemplate.update("""
+                INSERT INTO files(original_file_name, blob_file_name, size, type, user_id, created_at, starred, status)
+                VALUES ('other.txt', 'other', ?, 'text/plain', ?, NOW(), FALSE, 'ACTIVE')
+                """, freeLimit, email);
+        subscriptionService.reconcileUsedBytes();
+        mockMvc.perform(post("/api/teams").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Existing\"}"))
+                .andExpect(status().isCreated());
+
+        assertThat(billing.cancelSubscription(email).getPlan()).isEqualTo("PRO");
+        mockMvc.perform(get("/api/subscriptions").header("Authorization", bearer(token)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.plan").value("FREE"))
+                .andExpect(jsonPath("$.storageLimitBytes").value(freeLimit))
+                .andExpect(jsonPath("$.storageUsedBytes").value(freeLimit + PNG.length));
+        mockMvc.perform(post("/api/teams").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Extra\"}"))
+                .andExpect(status().isPaymentRequired());
+        mockMvc.perform(post("/api/files/upload/begin").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"rawFileName\":\"new.txt\",\"size\":1}"))
+                .andExpect(status().isPaymentRequired());
+        mockMvc.perform(multipart("/api/files/upload")
+                        .file(new MockMultipartFile("file", "new.png", "image/png", PNG))
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isPaymentRequired());
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(freeLimit + PNG.length);
+        MvcResult stream = mockMvc.perform(get("/api/files/{id}/stream", file.id())
+                        .header("Authorization", bearer(token)))
+                .andExpect(request().asyncStarted()).andReturn();
+        mockMvc.perform(asyncDispatch(stream)).andExpect(status().isOk()).andExpect(content().bytes(PNG));
+
+        billing.extendSubscription(email, 1);
+        assertThat(subscriptionService.getSubscription(email).getPlan()).isEqualTo("PRO");
+        beginUpload(token, "new.txt", 1, null);
     }
 
     @Test

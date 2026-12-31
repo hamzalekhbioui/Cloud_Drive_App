@@ -8,7 +8,6 @@ import com.cloud.drive.repository.TeamMemberRepository;
 import com.cloud.drive.repository.TeamRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -27,11 +26,6 @@ public class TeamService {
     private final TeamMemberRepository memberRepo;
     private final SubscriptionService subscriptionService;
 
-    public TeamService(TeamRepository teamRepo, TeamMemberRepository memberRepo) {
-        this(teamRepo, memberRepo, null);
-    }
-
-    @Autowired
     public TeamService(TeamRepository teamRepo, TeamMemberRepository memberRepo,
                        SubscriptionService subscriptionService) {
         this.teamRepo = teamRepo;
@@ -41,8 +35,8 @@ public class TeamService {
 
     @Transactional
     public TeamResponse createTeam(String ownerEmail, CreateTeamRequest req) {
-        int maxTeams = subscriptionService == null ? -1 : subscriptionService.getPlanForUser(ownerEmail).getMaxTeams();
-        if (maxTeams >= 0 && teamRepo.findByOwnerEmail(ownerEmail).size() >= maxTeams) {
+        int maxTeams = subscriptionService.getEntitlementsForUpdate(ownerEmail).maxTeams();
+        if (maxTeams >= 0 && teamRepo.countByOwnerEmail(ownerEmail) >= maxTeams) {
             throw new ApiException("Your plan does not allow another team.",
                     HttpStatus.PAYMENT_REQUIRED);
         }
@@ -99,15 +93,7 @@ public class TeamService {
         if (memberRepo.existsByTeamIdAndUserEmail(teamId, req.getEmail())) {
             throw new ApiException("User is already a member or has a pending invite", HttpStatus.CONFLICT);
         }
-        String planOwner = teamRepo.findById(teamId).map(Team::getOwnerEmail).orElse(callerEmail);
-        int maxMembers = subscriptionService == null ? -1
-                : subscriptionService.getPlanForUser(planOwner).getMaxTeamMembers();
-        if (maxMembers >= 0 && memberRepo.findByTeamId(teamId).stream()
-                .filter(member -> "ACTIVE".equals(member.getStatus()) || "PENDING".equals(member.getStatus()))
-                .count() >= maxMembers) {
-            throw new ApiException("This team has reached your plan's member limit.",
-                    HttpStatus.PAYMENT_REQUIRED);
-        }
+        requireMemberCapacity(teamId, true);
         TeamMember member = new TeamMember();
         member.setTeamId(teamId);
         member.setUserEmail(req.getEmail());
@@ -125,6 +111,7 @@ public class TeamService {
         if (!member.getUserEmail().equals(userEmail)) {
             throw new ApiException("This invite was sent to a different email address", HttpStatus.FORBIDDEN);
         }
+        requireMemberCapacity(member.getTeamId(), false);
         member.setStatus("ACTIVE");
         member.setJoinedAt(LocalDateTime.now());
         member.setInviteToken(null);
@@ -176,6 +163,17 @@ public class TeamService {
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    private void requireMemberCapacity(Long teamId, boolean inviting) {
+        Team team = teamRepo.findById(teamId)
+                .orElseThrow(() -> new ApiException("Team not found", HttpStatus.NOT_FOUND));
+        int max = subscriptionService.getEntitlementsForUpdate(team.getOwnerEmail()).maxTeamMembers();
+        // Invites reserve seats. On acceptance, recheck active seats in case the owner downgraded.
+        List<String> statuses = inviting ? List.of("ACTIVE", "PENDING") : List.of("ACTIVE");
+        if (max >= 0 && memberRepo.countByTeamIdAndStatusIn(teamId, statuses) >= max) {
+            throw new ApiException("This team has reached the owner's plan limit.", HttpStatus.PAYMENT_REQUIRED);
+        }
+    }
 
     private void requireMembership(Long teamId, String email) {
         memberRepo.findByTeamIdAndUserEmail(teamId, email)

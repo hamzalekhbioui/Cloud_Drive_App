@@ -1,7 +1,7 @@
 package com.cloud.drive.config;
 
-import com.cloud.drive.repository.SubscriptionRepository;
-import com.cloud.drive.repository.PlanRepository;
+import com.cloud.drive.service.EntitlementService;
+import com.cloud.drive.service.admin.AdminBillingService.SubscriptionChanged;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
 import jakarta.servlet.FilterChain;
@@ -11,16 +11,19 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Per-user (or per-IP for guests) rate limiter.
- * Limits are refreshed every 5 minutes so plan changes take effect promptly.
+ * Refresh at the plan deadline or after five minutes, whichever comes first.
+ * Committed admin changes invalidate the affected user's local bucket.
  *
  *   FREE      → 100 req / min
  *   PRO       → 500 req / min
@@ -30,15 +33,18 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class RateLimitFilter extends OncePerRequestFilter {
 
-    private record BucketEntry(Bucket bucket, long refreshAt) {}
+    private record BucketEntry(Bucket bucket, LocalDateTime refreshAt) {}
 
     private final Map<String, BucketEntry> buckets = new ConcurrentHashMap<>();
-    private final SubscriptionRepository subscriptionRepo;
-    private final PlanRepository planRepository;
+    private final EntitlementService entitlements;
 
-    public RateLimitFilter(SubscriptionRepository subscriptionRepo, PlanRepository planRepository) {
-        this.subscriptionRepo = subscriptionRepo;
-        this.planRepository = planRepository;
+    public RateLimitFilter(EntitlementService entitlements) {
+        this.entitlements = entitlements;
+    }
+
+    @TransactionalEventListener
+    public void onSubscriptionChanged(SubscriptionChanged change) {
+        buckets.remove("user:" + change.userEmail());
     }
 
     @Override
@@ -67,36 +73,29 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
 
     private Bucket getOrRefresh(String key) {
-        long now = System.currentTimeMillis();
-        BucketEntry entry = buckets.get(key);
-        if (entry != null && now < entry.refreshAt()) {
-            return entry.bucket();
-        }
-        Bucket bucket = buildBucket(key);
-        buckets.put(key, new BucketEntry(bucket, now + 300_000L));
-        return bucket;
+        return buckets.compute(key, (k, entry) -> {
+            LocalDateTime now = LocalDateTime.now();
+            if (entry != null && now.isBefore(entry.refreshAt())) return entry;
+            return buildBucket(k, now.plusMinutes(5));
+        }).bucket();
     }
 
-    private Bucket buildBucket(String key) {
-        long capacity;
+    private BucketEntry buildBucket(String key, LocalDateTime refreshAt) {
+        long capacity = 30L;
         if (key.startsWith("user:")) {
-            String email = key.substring(5);
-            String plan = subscriptionRepo.findByUserEmail(email)
-                    .map(s -> s.getPlan()).orElse("FREE");
-            capacity = planRepository.findBySlug(plan.toUpperCase())
-                    .map(p -> p.getRateLimitPerMinute())
-                    .orElseGet(() -> planRepository.findBySlug("FREE")
-                            .map(p -> p.getRateLimitPerMinute())
-                            .orElse(100L));
-        } else {
-            capacity = 30L;
+            var limits = entitlements.forUser(key.substring(5));
+            capacity = limits.rateLimitPerMinute();
+            if (limits.validUntil() != null && limits.validUntil().isBefore(refreshAt)) {
+                refreshAt = limits.validUntil();
+            }
         }
-        return Bucket.builder()
+        Bucket bucket = Bucket.builder()
                 .addLimit(Bandwidth.builder()
                         .capacity(capacity)
                         .refillGreedy(capacity, Duration.ofMinutes(1))
                         .build())
                 .build();
+        return new BucketEntry(bucket, refreshAt);
     }
 
     private String clientIp(HttpServletRequest request) {

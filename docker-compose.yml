@@ -30,6 +30,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env or the environment}
       ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:?Set ADMIN_JWT_SECRET in .env or the environment}
       JWT_EXPIRATION_MS: 86400000
+      SUBSCRIPTION_PAST_DUE_GRACE_DAYS: ${SUBSCRIPTION_PAST_DUE_GRACE_DAYS:-0}
       ALLOWED_ORIGINS: http://localhost:5173
       # File uploads — copy .env.example → .env and fill these in to enable uploads
       AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:-}
