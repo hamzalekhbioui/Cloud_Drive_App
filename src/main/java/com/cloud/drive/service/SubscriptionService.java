@@ -72,10 +72,20 @@ public class SubscriptionService {
      */
     @Transactional
     public void releaseQuota(String userEmail, long bytes) {
-        Subscription sub = subRepo.findForUpdate(userEmail)
-                .orElseThrow(() -> new ApiException("Subscription not found", HttpStatus.NOT_FOUND));
+        if (!releaseQuotaIfPresent(userEmail, bytes)) {
+            throw new ApiException("Subscription not found", HttpStatus.NOT_FOUND);
+        }
+    }
+
+    // Files created before subscriptions existed may have no quota counter to update.
+    @Transactional
+    boolean releaseQuotaIfPresent(String userEmail, long bytes) {
+        var existing = subRepo.findForUpdate(userEmail);
+        if (existing.isEmpty()) return false;
+        Subscription sub = existing.get();
         sub.setUsedBytes(Math.max(0, sub.getUsedBytes() - bytes));
         subRepo.save(sub);
+        return true;
     }
 
     public long getStorageLimitBytes(String userEmail) {

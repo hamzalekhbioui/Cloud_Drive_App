@@ -5,9 +5,12 @@ import com.cloud.drive.exception.ApiException;
 import com.cloud.drive.model.FileEntity;
 import com.cloud.drive.repository.FileRepository;
 import com.cloud.drive.repository.SubscriptionRepository;
+import com.cloud.drive.security.admin.AdminPrincipal;
 import com.cloud.drive.service.FileCleanupService;
+import com.cloud.drive.service.FilePurgeService;
 import com.cloud.drive.service.FileService;
 import com.cloud.drive.service.SubscriptionService;
+import com.cloud.drive.service.admin.AdminFileService;
 import com.cloud.drive.storage.StorageService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -123,7 +126,9 @@ class CriticalSecurityE2ETest {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private FileRepository fileRepository;
     @Autowired private FileService fileService;
+    @Autowired private AdminFileService adminFiles;
     @Autowired private FileCleanupService cleanup;
+    @Autowired private FilePurgeService filePurgeService;
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private StorageService storage;
     @Autowired private SubscriptionRepository subscriptionRepository;
@@ -136,7 +141,7 @@ class CriticalSecurityE2ETest {
 
     @BeforeEach
     void resetDatabase() {
-        jdbcTemplate.execute("TRUNCATE TABLE users, files, teams, subscriptions RESTART IDENTITY CASCADE");
+        jdbcTemplate.execute("TRUNCATE TABLE users, files, teams, subscriptions, admin_audit_log RESTART IDENTITY CASCADE");
     }
 
     @Test
@@ -254,6 +259,64 @@ class CriticalSecurityE2ETest {
     }
 
     @Test
+    void adminPurgeImmediatelyReleasesOnlyTheOwnersPurgedBytes() throws Exception {
+        String email = "purge@example.com";
+        String token = register(email);
+        AdminPrincipal admin = new AdminPrincipal(5L, "admin@example.com", "Admin");
+        UploadedFile target = upload(token, "target.png", PNG, null);
+        UploadedFile keep = upload(token, "keep.png", PNG, null);
+        createPublicShare(token, target.id());
+        createPublicShare(token, keep.id());
+
+        adminFiles.softDelete(target.id());
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(2L * PNG.length);
+        adminFiles.restore(target.id());
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(2L * PNG.length);
+
+        adminFiles.purge(target.id(), admin, "127.0.0.1");
+
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+        assertThat(fileRepository.findById(target.id())).isEmpty();
+        assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
+                .getBlobClient(target.blobKey()).exists()).isFalse();
+        assertThat(jdbcTemplate.queryForList("SELECT file_id FROM file_shares", Long.class))
+                .containsExactly(keep.id());
+        assertThatThrownBy(() -> adminFiles.purge(target.id(), admin, "127.0.0.1"))
+                .isInstanceOf(ApiException.class).hasMessage("File not found");
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+        assertThat(jdbcTemplate.queryForList(
+                "SELECT target_id FROM admin_audit_log WHERE action = 'FILE_PURGE' AND admin_id = 5", String.class))
+                .containsExactly(String.valueOf(target.id()));
+    }
+
+    @Test
+    void adminPurgeOfLegacyFileDoesNotRequireOrCreateASubscription() {
+        FileEntity legacy = new FileEntity();
+        legacy.setUserId("legacy@example.com");
+        legacy.setSize(512L);
+        legacy.setOriginalFileName("legacy.txt");
+        Long id = fileRepository.save(legacy).getId();
+
+        adminFiles.purge(id);
+
+        assertThat(fileRepository.findById(id)).isEmpty();
+        assertThat(subscriptionRepository.findByUserEmail(legacy.getUserId())).isEmpty();
+    }
+
+    @Test
+    void adminPurgeReleasesPendingUploadReservationEvenBeforeBlobExists() throws Exception {
+        String email = "pending-purge@example.com";
+        String token = register(email);
+        long id = beginUpload(token, "pending.png", PNG.length, null).get("uploadId").asLong();
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+
+        adminFiles.purge(id);
+
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isZero();
+        assertThat(fileRepository.findById(id)).isEmpty();
+    }
+
+    @Test
     void cleanupSkipsConcurrentRestoreAndCommitAndKeepsBothBlobs() throws Exception {
         String email = "restore@example.com";
         String token = register(email);
@@ -305,7 +368,7 @@ class CriticalSecurityE2ETest {
             storage.delete(trash.blobKey());
             return null;
         }).when(delayed).delete(trash.blobKey());
-        FileCleanupService worker = new FileCleanupService(fileRepository, subscriptionService, delayed, transactionManager);
+        FileCleanupService worker = new FileCleanupService(fileRepository, filePurgeService, delayed, transactionManager);
         CompletableFuture<Void> first = CompletableFuture.runAsync(worker::cleanupExpiredTrash);
         try {
             assertThat(deleting.await(10, TimeUnit.SECONDS)).isTrue();
@@ -313,6 +376,8 @@ class CriticalSecurityE2ETest {
             cleanup.cleanupExpiredUploads();
             assertThatThrownBy(() -> fileService.restoreFile(trash.id(), email))
                     .isInstanceOf(ApiException.class);
+            assertThatThrownBy(() -> adminFiles.purge(trash.id()))
+                    .isInstanceOf(ApiException.class).hasMessage("File not found");
             assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(2L * PNG.length);
             assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
                     .getBlobClient(trash.blobKey()).exists()).isTrue();
@@ -344,7 +409,7 @@ class CriticalSecurityE2ETest {
             return null;
         }).when(delayed).delete("trash-1");
 
-        new FileCleanupService(fileRepository, subscriptionService, delayed, transactionManager)
+        new FileCleanupService(fileRepository, filePurgeService, delayed, transactionManager)
                 .cleanupExpiredTrash();
 
         verify(delayed, never()).delete("trash-2");
@@ -371,7 +436,7 @@ class CriticalSecurityE2ETest {
             throw new IllegalStateException("Lost storage response");
         }).when(interrupted).delete(key);
 
-        new FileCleanupService(fileRepository, subscriptionService, interrupted, transactionManager)
+        new FileCleanupService(fileRepository, filePurgeService, interrupted, transactionManager)
                 .cleanupExpiredUploads();
         cleanup.cleanupExpiredUploads();
         LocalDateTime claim = fileRepository.findById(id).orElseThrow().getCleanupClaimedAt();

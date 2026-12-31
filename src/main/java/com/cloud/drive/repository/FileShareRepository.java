@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -40,7 +41,9 @@ public interface FileShareRepository extends JpaRepository<FileShare, Long> {
     void deleteByFileIdAndOwnerEmail(Long fileId, String ownerEmail);
     List<FileShare> findByFileIdOrderByCreatedAtDesc(Long fileId);
     List<FileShare> findByFileIdInOrderByCreatedAtDesc(List<Long> fileIds);
-    void deleteByFileId(Long fileId);
+    @Modifying
+    @Query("DELETE FROM FileShare s WHERE s.fileId = :fileId")
+    void deleteByFileId(@Param("fileId") Long fileId);
     long countByRevokedAtIsNull();
     long countBySharedWithEmailIsNullAndRevokedAtIsNull();
     long countBySharedWithEmailIsNotNullAndRevokedAtIsNull();

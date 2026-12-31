@@ -25,14 +25,14 @@ public class FileCleanupService {
     private static final int RETRY_MINUTES = 10;
 
     private final FileRepository files;
-    private final SubscriptionService subscriptions;
+    private final FilePurgeService filePurgeService;
     private final StorageService storage;
     private final TransactionTemplate transaction;
 
-    public FileCleanupService(FileRepository files, SubscriptionService subscriptions,
+    public FileCleanupService(FileRepository files, FilePurgeService filePurgeService,
                               StorageService storage, PlatformTransactionManager manager) {
         this.files = files;
-        this.subscriptions = subscriptions;
+        this.filePurgeService = filePurgeService;
         this.storage = storage;
         transaction = new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -99,11 +99,6 @@ public class FileCleanupService {
     }
 
     private void finish(Claim claim) {
-        files.lockCleanupClaim(claim.id(), claim.claimedAt()).ifPresent(file -> {
-            files.delete(file);
-            if (file.getSize() != null && file.getSize() > 0) {
-                subscriptions.releaseQuota(file.getUserId(), file.getSize());
-            }
-        });
+        files.lockCleanupClaim(claim.id(), claim.claimedAt()).ifPresent(filePurgeService::finishLocked);
     }
 }
