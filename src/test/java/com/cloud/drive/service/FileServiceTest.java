@@ -44,6 +44,7 @@ class FileServiceTest {
     @Mock private TeamMemberRepository teamMemberRepository;
     @Mock private StorageService storageService;
     @Mock private UploadCompensationService uploadCompensationService;
+    @Mock private MultipartUploadTransactions multipartUploads;
 
     @InjectMocks private FileService fileService;
 
@@ -69,17 +70,50 @@ class FileServiceTest {
         MockMultipartFile multipart = new MockMultipartFile(
                 "file", "report.pdf", "application/pdf", "%PDF-1.4\n%âãÏÓ\n".getBytes());
         when(blobStorageService.uploadFile(any(), anyString(), anyString())).thenReturn("https://blob/sas-url");
-        when(fileRepository.save(any(FileEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(multipartUploads.reserve(any())).thenReturn(42L);
+        FileEntity uploaded = ownedFile();
+        uploaded.setUrl("https://blob/sas-url");
+        when(multipartUploads.activate(42L, uploaded.getUrl())).thenReturn(uploaded);
 
         FileResponseDto dto = fileService.uploadFile(multipart, OWNER);
 
         assertThat(dto.getOriginalFileName()).isEqualTo("report.pdf");
         assertThat(dto.getUrl()).isEqualTo("https://blob/sas-url");
         assertThat(dto.getType()).isEqualTo("application/pdf");
-        verify(fileRepository).save(argThat(fe ->
+        verify(multipartUploads).reserve(argThat(fe ->
                 fe.getUserId().equals(OWNER)
-                        && fe.getBlobFileName().endsWith("-report.pdf")
-                        && fe.getCreatedAt() != null));
+                        && fe.getBlobFileName().startsWith(OWNER + "/")
+                        && fe.getBlobFileName().endsWith(".pdf")
+                        && fe.getOriginalFileName().equals("report.pdf")
+                        && fe.getSize() == multipart.getSize()
+                        && fe.getStatus().equals("PENDING")
+                        && fe.getUploadExpiresAt().isAfter(fe.getCreatedAt())));
+    }
+
+    @Test
+    void multipartFailurePreservesTheTransferErrorIfCompensationAlsoFails() throws IOException {
+        MockMultipartFile file = new MockMultipartFile("file", "report.txt", "text/plain", "text".getBytes());
+        when(multipartUploads.reserve(any())).thenReturn(42L);
+        IOException transferFailure = new IOException("Stream failed");
+        when(blobStorageService.uploadFile(eq(file), anyString(), anyString())).thenThrow(transferFailure);
+        RuntimeException cleanupFailure = new IllegalStateException("Database unavailable");
+        doThrow(cleanupFailure).when(multipartUploads).abort(42L);
+
+        assertThatThrownBy(() -> fileService.uploadFile(file, OWNER, null))
+                .isSameAs(transferFailure)
+                .hasSuppressedException(cleanupFailure);
+        verify(multipartUploads, never()).activate(any(), anyString());
+    }
+
+    @Test
+    void rejectedMultipartReservationDoesNotUploadOrReleaseBytes() throws IOException {
+        MockMultipartFile file = new MockMultipartFile("file", "report.txt", "text/plain", "text".getBytes());
+        when(multipartUploads.reserve(any())).thenThrow(new ApiException("Quota exceeded", HttpStatus.PAYMENT_REQUIRED));
+
+        assertThatThrownBy(() -> fileService.uploadFile(file, OWNER, null))
+                .hasFieldOrPropertyWithValue("status", HttpStatus.PAYMENT_REQUIRED);
+        verify(blobStorageService, never()).uploadFile(any(), anyString(), anyString());
+        verify(multipartUploads, never()).abort(any());
     }
 
     @Test

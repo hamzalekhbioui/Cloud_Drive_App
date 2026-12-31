@@ -14,7 +14,7 @@ import com.cloud.drive.storage.StorageService;
 import com.cloud.drive.util.MimePolicy;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import org.slf4j.Logger;
@@ -48,25 +48,16 @@ public class FileService {
     private final TeamMemberRepository teamMemberRepository;
     private final SubscriptionService subscriptionService;
     private final UploadCompensationService uploadCompensationService;
+    private final MultipartUploadTransactions multipartUploads;
 
-    public FileService(BlobStorageService blobStorageService,
-                       StorageService storageService,
-                       FileRepository fileRepository,
-                       FolderRepository folderRepository,
-                       TeamMemberRepository teamMemberRepository,
-                       SubscriptionService subscriptionService) {
-        this(blobStorageService, storageService, fileRepository, folderRepository, teamMemberRepository,
-                subscriptionService, null);
-    }
-
-    @Autowired
     public FileService(BlobStorageService blobStorageService,
                        StorageService storageService,
                        FileRepository fileRepository,
                        FolderRepository folderRepository,
                        TeamMemberRepository teamMemberRepository,
                        SubscriptionService subscriptionService,
-                       UploadCompensationService uploadCompensationService) {
+                       UploadCompensationService uploadCompensationService,
+                       MultipartUploadTransactions multipartUploads) {
         this.blobStorageService = blobStorageService;
         this.storageService = storageService;
         this.fileRepository = fileRepository;
@@ -74,6 +65,7 @@ public class FileService {
         this.teamMemberRepository = teamMemberRepository;
         this.subscriptionService = subscriptionService;
         this.uploadCompensationService = uploadCompensationService;
+        this.multipartUploads = multipartUploads;
     }
 
     // ── legacy multipart upload (retained for backward compatibility) ──────
@@ -83,67 +75,42 @@ public class FileService {
      *             This method proxies the entire file body through the backend, wasting heap and bandwidth.
      */
     @Deprecated
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public FileResponseDto uploadFile(MultipartFile file, String userId) throws IOException {
-        enforceMaxFileSize(userId, file.getSize());
-        subscriptionService.enforceStorageQuota(userId, file.getSize());
-
-        // sanitise + validate extension before accepting
-        String safeName = FilenamePolicy.sanitize(file.getOriginalFilename());
-        FilenamePolicy.extension(safeName);   // throws 400 if denied/unknown
-
-        String blobFileName = UUID.randomUUID().toString() + "-" + safeName;
-
-        // P2.1 — detect MIME from magic bytes, never trust client Content-Type
-        String detectedType = MimePolicy.detect(file.getInputStream(), safeName);
-
-        String sasUrl = blobStorageService.uploadFile(file, blobFileName, detectedType);
-
-        FileEntity fileEntity = new FileEntity();
-        fileEntity.setOriginalFileName(safeName);
-        fileEntity.setBlobFileName(blobFileName);
-        fileEntity.setUrl(sasUrl);
-        fileEntity.setSize(file.getSize());
-        fileEntity.setType(detectedType);
-        fileEntity.setUserId(userId);
-        fileEntity.setCreatedAt(LocalDateTime.now());
-        fileEntity.setStatus(STATUS_ACTIVE);
-
-        FileResponseDto dto = mapToDto(fileRepository.save(fileEntity));
-        return dto;
+        return uploadFile(file, userId, null);
     }
 
-    @Transactional
-    public FileResponseDto uploadFile(MultipartFile file, String userId, Long teamId) throws Exception {
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public FileResponseDto uploadFile(MultipartFile file, String userId, Long teamId) throws IOException {
         if (teamId != null) {
             requireTeamMembership(teamId, userId);
         }
-        
-        enforceMaxFileSize(userId, file.getSize());
-        subscriptionService.reserveQuota(userId, file.getSize());
-
+        long size = file.getSize();
         String safeName = FilenamePolicy.sanitize(file.getOriginalFilename());
         String ext = FilenamePolicy.extension(safeName);
-        String blobFileName = userId + "/" + UUID.randomUUID() + ext;
+        String detectedType;
+        try (var input = file.getInputStream()) {
+            detectedType = MimePolicy.detect(input, safeName);
+        }
+        blobStorageService.requireAzure();
+        String blobKey = userId + "/" + UUID.randomUUID() + ext;
+        FileEntity pending = pendingFile(userId, teamId, safeName, blobKey, size, detectedType);
+        Long id = multipartUploads.reserve(pending);
 
-        // P2.1 — detect MIME from magic bytes, never trust client Content-Type
-        String detectedType = MimePolicy.detect(file.getInputStream(), safeName);
-
-        String sasUrl = blobStorageService.uploadFile(file, blobFileName, detectedType);
-
-        FileEntity fileEntity = new FileEntity();
-        fileEntity.setOriginalFileName(safeName);
-        fileEntity.setBlobFileName(blobFileName);
-        fileEntity.setUrl(sasUrl);
-        fileEntity.setSize(file.getSize());
-        fileEntity.setType(detectedType);
-        fileEntity.setUserId(userId);
-        fileEntity.setTeamId(teamId);
-        fileEntity.setCreatedAt(LocalDateTime.now());
-        fileEntity.setStatus(STATUS_ACTIVE);
-
-        FileResponseDto dto = mapToDto(fileRepository.save(fileEntity));
-        return dto;
+        FileEntity uploaded;
+        try {
+            String url = blobStorageService.uploadFile(file, blobKey, detectedType);
+            uploaded = multipartUploads.activate(id, url);
+        } catch (IOException | RuntimeException failure) {
+            try {
+                multipartUploads.abort(id);
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+                log.error("Failed to compensate multipart upload {}", id, cleanupFailure);
+            }
+            throw failure;
+        }
+        return mapToDto(uploaded);
     }
 
     // ── two-phase direct-to-storage upload ────────────────────────────────
@@ -158,7 +125,6 @@ public class FileService {
             requireTeamMembership(teamId, userId);
         }
         
-        enforceMaxFileSize(userId, declaredSize);
         subscriptionService.reserveQuota(userId, declaredSize);
 
         String safeName = FilenamePolicy.sanitize(rawFileName);
@@ -178,6 +144,13 @@ public class FileService {
             throw ex;
         }
 
+        FileEntity pending = pendingFile(userId, teamId, safeName, blobKey, declaredSize, contentType);
+        fileRepository.save(pending);
+        return new UploadTargetDto(pending.getId(), writeUrl, blobKey, SAS_UPLOAD_TTL_SECONDS);
+    }
+
+    private static FileEntity pendingFile(String userId, Long teamId, String safeName, String blobKey,
+                                          long declaredSize, String contentType) {
         FileEntity pending = new FileEntity();
         pending.setUserId(userId);
         pending.setTeamId(teamId);
@@ -188,9 +161,7 @@ public class FileService {
         pending.setStatus(STATUS_PENDING);
         pending.setCreatedAt(LocalDateTime.now());
         pending.setUploadExpiresAt(LocalDateTime.now().plus(UPLOAD_RETENTION));
-        fileRepository.save(pending);
-
-        return new UploadTargetDto(pending.getId(), writeUrl, blobKey, SAS_UPLOAD_TTL_SECONDS);
+        return pending;
     }
 
     /**
@@ -374,20 +345,6 @@ public class FileService {
         teamMemberRepository.findByTeamIdAndUserEmail(teamId, userId)
                 .filter(m -> "ACTIVE".equals(m.getStatus()))
                 .orElseThrow(() -> new ApiException("Not a member of this team", HttpStatus.FORBIDDEN));
-    }
-
-    private void enforceMaxFileSize(String userId, long size) {
-        if (size < 0) {
-            throw new ApiException("File size cannot be negative", HttpStatus.BAD_REQUEST);
-        }
-        var plan = subscriptionService.getPlanForUser(userId);
-        if (plan == null) return;
-        long max = plan.getMaxFileSizeBytes();
-        if (max <= 0) return;
-        if (size > max) {
-            throw new ApiException("File exceeds the maximum size allowed by your plan.",
-                    HttpStatus.PAYLOAD_TOO_LARGE);
-        }
     }
 
     private Page<FileResponseDto> refreshAndMap(Page<FileEntity> entities) {

@@ -29,7 +29,7 @@ public class BlobStorageService {
         this.containerName = containerName;
     }
 
-    private void requireAzure() {
+    void requireAzure() {
         if (blobServiceClient == null) {
             throw new ApiException(
                 "Azure Storage is not configured. Set the AZURE_STORAGE_CONNECTION_STRING environment variable to enable file uploads.",
@@ -56,7 +56,9 @@ public class BlobStorageService {
         containerClient.createIfNotExists();
         BlobClient blobClient = containerClient.getBlobClient(blobFileName);
 
-        blobClient.upload(file.getInputStream(), file.getSize(), true);
+        try (var input = file.getInputStream()) {
+            blobClient.upload(input, file.getSize(), true);
+        }
 
         // P2.1 — use server-detected MIME type; default to attachment to prevent XSS
         BlobHttpHeaders headers = new BlobHttpHeaders()

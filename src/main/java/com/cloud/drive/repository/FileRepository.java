@@ -1,16 +1,23 @@
 package com.cloud.drive.repository;
 
 import com.cloud.drive.model.FileEntity;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
 public interface FileRepository extends JpaRepository<FileEntity, Long> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT f FROM FileEntity f WHERE f.id = :id AND f.status = 'PENDING'")
+    Optional<FileEntity> lockPendingUpload(@Param("id") Long id);
+
     @Query("""
             SELECT f FROM FileEntity f
             WHERE f.userId = :userId

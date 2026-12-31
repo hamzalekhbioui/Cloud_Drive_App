@@ -39,41 +39,25 @@ public class SubscriptionService {
     // ── atomic quota operations ─────────────────────────────────────────────
 
     /**
-     * Legacy multipart upload path — acquires a pessimistic row lock, checks
-     * the counter, and reserves in one atomic step.
-     *
-     * <p>Must be called from within a {@code @Transactional} context (the caller's
-     * transaction holds the lock until commit).</p>
-     */
-    @Transactional
-    public void enforceStorageQuota(String userEmail, long additionalBytes) {
-        Subscription sub = subRepo.findForUpdate(userEmail)
-                .orElseGet(() -> createFree(userEmail));
-        Plan plan = resolvePlan(sub);
-        long limit = plan.getStorageLimitBytes();
-        long currentUsed = sub.getUsedBytes();
-        if (currentUsed + additionalBytes > limit) {
-            throw new ApiException(
-                    "Storage quota exceeded for the " + plan.getSlug() + " plan. Permanently delete some files to free up space.",
-                    HttpStatus.PAYMENT_REQUIRED);
-        }
-        sub.reserve(additionalBytes);
-        subRepo.save(sub);
-    }
-
-    /**
-     * Two-phase direct-upload path — acquires a pessimistic row lock and reserves
-     * the declared byte count atomically.
+     * Both upload paths check the per-file and total limits under the same subscription lock.
      *
      * <p>The lock prevents concurrent uploads from reading the same {@code usedBytes}
      * value (TOCTOU race). The reservation is committed with the caller's transaction.</p>
      */
     @Transactional
     public void reserveQuota(String userEmail, long declaredBytes) {
+        if (declaredBytes < 0) {
+            throw new ApiException("File size cannot be negative", HttpStatus.BAD_REQUEST);
+        }
         Subscription sub = subRepo.findForUpdate(userEmail)
                 .orElseGet(() -> createFree(userEmail));
         Plan plan = resolvePlan(sub);
-        if (sub.getUsedBytes() + declaredBytes > plan.getStorageLimitBytes()) {
+        long max = plan.getMaxFileSizeBytes();
+        if (max > 0 && declaredBytes > max) {
+            throw new ApiException("File exceeds the maximum size allowed by your plan.",
+                    HttpStatus.PAYLOAD_TOO_LARGE);
+        }
+        if (declaredBytes > plan.getStorageLimitBytes() - sub.getUsedBytes()) {
             throw new ApiException(
                     "Storage quota exceeded for the " + plan.getSlug() + " plan. Permanently delete some files to free up space.",
                     HttpStatus.PAYMENT_REQUIRED);
