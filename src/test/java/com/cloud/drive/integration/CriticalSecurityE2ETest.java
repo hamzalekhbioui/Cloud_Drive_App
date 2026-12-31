@@ -1,11 +1,14 @@
 package com.cloud.drive.integration;
 
 import com.azure.storage.blob.BlobServiceClient;
+import com.cloud.drive.exception.ApiException;
 import com.cloud.drive.model.FileEntity;
 import com.cloud.drive.repository.FileRepository;
 import com.cloud.drive.repository.SubscriptionRepository;
+import com.cloud.drive.service.FileCleanupService;
 import com.cloud.drive.service.FileService;
 import com.cloud.drive.service.SubscriptionService;
+import com.cloud.drive.storage.StorageService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,7 +25,9 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
@@ -38,11 +43,19 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -57,7 +70,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * End-to-end security coverage against the same PostgreSQL migrations and Azure
- * Blob protocol used in production. No storage or repository mocks are involved.
+ * Blob protocol used in production. Cleanup race tests also inject storage delays and failures.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -110,6 +123,9 @@ class CriticalSecurityE2ETest {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private FileRepository fileRepository;
     @Autowired private FileService fileService;
+    @Autowired private FileCleanupService cleanup;
+    @Autowired private PlatformTransactionManager transactionManager;
+    @Autowired private StorageService storage;
     @Autowired private SubscriptionRepository subscriptionRepository;
     @Autowired private SubscriptionService subscriptionService;
     @Autowired private BlobServiceClient blobServiceClient;
@@ -183,7 +199,7 @@ class CriticalSecurityE2ETest {
     void directUploadRunsRealMigrationsAndRoundTripsThroughAzurite() throws Exception {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1",
-                String.class)).isEqualTo("18");
+                String.class)).isEqualTo("19");
         assertThat(jdbcTemplate.queryForList(
                 "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'", String.class))
                 .contains("idx_files_user_active_created_id", "idx_files_user_starred_created_id",
@@ -235,6 +251,139 @@ class CriticalSecurityE2ETest {
                 .isZero();
         assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
                 .getBlobClient(target.get("blobKey").asText()).exists()).isFalse();
+    }
+
+    @Test
+    void cleanupSkipsConcurrentRestoreAndCommitAndKeepsBothBlobs() throws Exception {
+        String email = "restore@example.com";
+        String token = register(email);
+        UploadedFile trash = upload(token, "trashed.png", PNG, null);
+        jdbcTemplate.update("UPDATE files SET deleted_at = now() - interval '31 days' WHERE id = ?", trash.id());
+        JsonNode pending = beginUpload(token, "pending.png", PNG.length, null);
+        long pendingId = pending.get("uploadId").asLong();
+        putBlob(pending.get("writeUrl").asText(), PNG, "image/png");
+        jdbcTemplate.update("UPDATE files SET upload_expires_at = now() - interval '1 day' WHERE id = ?", pendingId);
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            fileService.restoreFile(trash.id(), email);
+            fileService.commitUpload(pendingId, email);
+            // Another connection still sees the old, eligible rows but must skip both locks.
+            CompletableFuture.runAsync(() -> {
+                cleanup.cleanupExpiredTrash();
+                cleanup.cleanupExpiredUploads();
+            }).orTimeout(10, TimeUnit.SECONDS).join();
+        });
+
+        cleanup.cleanupExpiredTrash();
+        cleanup.cleanupExpiredUploads();
+        assertThat(fileRepository.findAll()).hasSize(2).allSatisfy(file -> {
+            assertThat(file.getDeletedAt()).isNull();
+            assertThat(file.getStatus()).isEqualTo("ACTIVE");
+            assertThat(file.getCleanupClaimedAt()).isNull();
+            assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
+                    .getBlobClient(file.getBlobFileName()).exists()).isTrue();
+        });
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(2L * PNG.length);
+    }
+
+    @Test
+    void concurrentWorkersCannotPurgeOrReleaseTheSameTrashTwice() throws Exception {
+        String email = "workers@example.com";
+        String token = register(email);
+        UploadedFile trash = upload(token, "old.png", PNG, null);
+        UploadedFile keep = upload(token, "recent.png", PNG, null);
+        fileService.deleteFile(keep.id(), email);
+        jdbcTemplate.update("UPDATE files SET deleted_at = now() - interval '31 days' WHERE id = ?", trash.id());
+
+        CountDownLatch deleting = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        StorageService delayed = mock(StorageService.class);
+        doAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            deleting.countDown();
+            assertThat(resume.await(15, TimeUnit.SECONDS)).isTrue();
+            storage.delete(trash.blobKey());
+            return null;
+        }).when(delayed).delete(trash.blobKey());
+        FileCleanupService worker = new FileCleanupService(fileRepository, subscriptionService, delayed, transactionManager);
+        CompletableFuture<Void> first = CompletableFuture.runAsync(worker::cleanupExpiredTrash);
+        try {
+            assertThat(deleting.await(10, TimeUnit.SECONDS)).isTrue();
+            cleanup.cleanupExpiredTrash();
+            cleanup.cleanupExpiredUploads();
+            assertThatThrownBy(() -> fileService.restoreFile(trash.id(), email))
+                    .isInstanceOf(ApiException.class);
+            assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(2L * PNG.length);
+            assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
+                    .getBlobClient(trash.blobKey()).exists()).isTrue();
+        } finally {
+            resume.countDown();
+            first.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(fileRepository.findById(trash.id())).isEmpty();
+        assertThat(fileRepository.findById(keep.id())).isPresent();
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+        assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
+                .getBlobClient(trash.blobKey()).exists()).isFalse();
+    }
+
+    @Test
+    void trashSweepRechecksScannedIdsAndContinuesPastFirstBatch() {
+        String email = "batch@example.com";
+        jdbcTemplate.update("""
+                INSERT INTO files (user_id, blob_file_name, size, status, deleted_at)
+                SELECT ?, 'trash-' || n, 0, 'ACTIVE', now() - interval '31 days'
+                FROM generate_series(1, 101) AS n ORDER BY n
+                """, email);
+        Long restoredId = jdbcTemplate.queryForObject(
+                "SELECT id FROM files WHERE blob_file_name = 'trash-2'", Long.class);
+        StorageService delayed = mock(StorageService.class);
+        doAnswer(call -> {
+            // Both IDs have been scanned, but only the first has been claimed.
+            fileService.restoreFile(restoredId, email);
+            return null;
+        }).when(delayed).delete("trash-1");
+
+        new FileCleanupService(fileRepository, subscriptionService, delayed, transactionManager)
+                .cleanupExpiredTrash();
+
+        verify(delayed, never()).delete("trash-2");
+        verify(delayed).delete("trash-101");
+        assertThat(fileRepository.findAll()).singleElement().satisfies(file -> {
+            assertThat(file.getId()).isEqualTo(restoredId);
+            assertThat(file.getDeletedAt()).isNull();
+            assertThat(file.getCleanupClaimedAt()).isNull();
+        });
+    }
+
+    @Test
+    void failedDeletionIsRetriedAfterClaimExpiresEvenIfBlobIsAlreadyGone() throws Exception {
+        String email = "retry@example.com";
+        String token = register(email);
+        JsonNode pending = beginUpload(token, "retry.png", PNG.length, null);
+        long id = pending.get("uploadId").asLong();
+        String key = pending.get("blobKey").asText();
+        putBlob(pending.get("writeUrl").asText(), PNG, "image/png");
+        jdbcTemplate.update("UPDATE files SET upload_expires_at = now() - interval '1 day' WHERE id = ?", id);
+        StorageService interrupted = mock(StorageService.class);
+        doAnswer(call -> {
+            storage.delete(key);
+            throw new IllegalStateException("Lost storage response");
+        }).when(interrupted).delete(key);
+
+        new FileCleanupService(fileRepository, subscriptionService, interrupted, transactionManager)
+                .cleanupExpiredUploads();
+        cleanup.cleanupExpiredUploads();
+        LocalDateTime claim = fileRepository.findById(id).orElseThrow().getCleanupClaimedAt();
+        assertThat(claim).isNotNull();
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+        assertThatThrownBy(() -> fileService.commitUpload(id, email)).isInstanceOf(ApiException.class);
+        assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME).getBlobClient(key).exists()).isFalse();
+
+        jdbcTemplate.update("UPDATE files SET cleanup_claimed_at = ? WHERE id = ?", claim.minusHours(1), id);
+        cleanup.cleanupExpiredUploads();
+        assertThat(fileRepository.findById(id)).isEmpty();
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isZero();
     }
 
     @Test

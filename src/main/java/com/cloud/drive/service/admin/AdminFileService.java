@@ -64,7 +64,8 @@ public class AdminFileService {
 
     @Transactional(readOnly = true)
     public AdminFileDto getFile(Long fileId) {
-        return toFileDto(findFile(fileId));
+        return toFileDto(fileRepository.findById(fileId)
+                .orElseThrow(() -> new ApiException("File not found", HttpStatus.NOT_FOUND)));
     }
 
     @Transactional
@@ -139,7 +140,7 @@ public class AdminFileService {
     }
 
     private FileEntity findFile(Long fileId) {
-        return fileRepository.findById(fileId)
+        return fileRepository.lockAvailableFile(fileId)
                 .orElseThrow(() -> new ApiException("File not found", HttpStatus.NOT_FOUND));
     }
 

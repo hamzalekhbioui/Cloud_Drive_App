@@ -43,7 +43,6 @@ class FileServiceTest {
     @Mock private SubscriptionService subscriptionService;
     @Mock private TeamMemberRepository teamMemberRepository;
     @Mock private StorageService storageService;
-    @Mock private UploadCompensationService uploadCompensationService;
     @Mock private MultipartUploadTransactions multipartUploads;
 
     @InjectMocks private FileService fileService;
@@ -135,7 +134,7 @@ class FileServiceTest {
     @Test
     void deleteFile_setsDeletedAt() {
         FileEntity file = ownedFile();
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
 
         fileService.deleteFile(42L, OWNER);
 
@@ -146,7 +145,7 @@ class FileServiceTest {
     @Test
     void deleteFile_throwsForbidden_whenNotOwner() {
         FileEntity file = ownedFile();
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
 
         assertThatThrownBy(() -> fileService.deleteFile(42L, OTHER_USER))
                 .isInstanceOf(ApiException.class)
@@ -157,7 +156,7 @@ class FileServiceTest {
 
     @Test
     void deleteFile_throwsNotFound_whenMissing() {
-        when(fileRepository.findById(99L)).thenReturn(Optional.empty());
+        when(fileRepository.lockAvailableFile(99L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> fileService.deleteFile(99L, OWNER))
                 .isInstanceOf(ApiException.class)
@@ -168,7 +167,7 @@ class FileServiceTest {
     void restoreFile_clearsDeletedAt() {
         FileEntity file = ownedFile();
         file.setDeletedAt(LocalDateTime.now());
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
 
         fileService.restoreFile(42L, OWNER);
 
@@ -179,7 +178,7 @@ class FileServiceTest {
     @Test
     void permanentlyDelete_removesBlobAndEntity() {
         FileEntity file = ownedFile();
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
 
         fileService.permanentlyDeleteFile(42L, OWNER);
 
@@ -188,30 +187,9 @@ class FileServiceTest {
     }
 
     @Test
-    void purgeExpiredTrash_removesOldTrashedFileAndReleasesQuota() {
-        FileEntity file = ownedFile();
-        file.setDeletedAt(LocalDateTime.now().minusDays(31));
-
-        fileService.purgeExpiredTrash(file);
-
-        verify(blobStorageService).deleteFile("uuid-report.pdf");
-        verify(fileRepository).delete(file);
-        verify(subscriptionService).releaseQuota(OWNER, 1024L);
-    }
-
-    @Test
-    void purgeExpiredTrash_doesNothingForActiveFile() {
-        FileEntity file = ownedFile();
-
-        fileService.purgeExpiredTrash(file);
-
-        verifyNoInteractions(blobStorageService, fileRepository, subscriptionService);
-    }
-
-    @Test
     void toggleStar_flipsValue() {
         FileEntity file = ownedFile();
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
         when(fileRepository.save(any(FileEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 
         FileResponseDto first = fileService.toggleStar(42L, OWNER);
@@ -238,7 +216,7 @@ class FileServiceTest {
             member.setStatus(status);
             when(teamMemberRepository.findByTeamIdAndUserEmail(8L, OTHER_USER)).thenReturn(Optional.of(member));
         }
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
 
         assertThatThrownBy(() -> fileService.renameFile(42L, OTHER_USER, "changed.pdf"))
                 .isInstanceOf(ApiException.class)
@@ -271,7 +249,7 @@ class FileServiceTest {
             member.setStatus("ACTIVE");
             when(teamMemberRepository.findByTeamIdAndUserEmail(8L, user)).thenReturn(Optional.of(member));
         }
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
         when(folderRepository.findById(5L)).thenReturn(Optional.of(folder));
         when(fileRepository.save(file)).thenReturn(file);
 
@@ -285,7 +263,7 @@ class FileServiceTest {
         FileEntity file = ownedFile();
         Folder folder = new Folder();
         folder.setUserId(OTHER_USER);
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
         when(folderRepository.findById(5L)).thenReturn(Optional.of(folder));
 
         assertThatThrownBy(() -> fileService.moveFile(42L, OWNER, 5L))
@@ -299,6 +277,7 @@ class FileServiceTest {
         FileEntity file = ownedFile();
         file.setTeamId(8L);
         when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
         TeamMember member = new TeamMember();
         member.setTeamId(8L);
         member.setUserEmail(OTHER_USER);
@@ -317,7 +296,7 @@ class FileServiceTest {
     void teamAdmin_canDeleteAnotherMembersFile() {
         FileEntity file = ownedFile();
         file.setTeamId(8L);
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(file));
         TeamMember admin = new TeamMember();
         admin.setTeamId(8L);
         admin.setUserEmail(OTHER_USER);
@@ -354,7 +333,7 @@ class FileServiceTest {
         pending.setStatus("PENDING");
         pending.setSize(1024L);
         pending.setType("application/pdf");
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(pending));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(pending));
         when(fileRepository.save(any(FileEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 
         FileResponseDto result = fileService.commitUpload(42L, OWNER);
@@ -373,7 +352,7 @@ class FileServiceTest {
         pending.setStatus("PENDING");
         pending.setSize(1024L);
         pending.setType("application/pdf");
-        when(fileRepository.findById(42L)).thenReturn(Optional.of(pending));
+        when(fileRepository.lockAvailableFile(42L)).thenReturn(Optional.of(pending));
         doThrow(new ApiException("Uploaded content does not match the declared file type",
                 HttpStatus.UNSUPPORTED_MEDIA_TYPE))
                 .when(storageService)
@@ -384,7 +363,8 @@ class FileServiceTest {
                 .hasFieldOrPropertyWithValue("status", HttpStatus.UNSUPPORTED_MEDIA_TYPE);
 
         verify(storageService).delete("uuid-report.pdf");
-        verify(uploadCompensationService).rejectPendingUpload(42L, OWNER, 1024L);
+        verify(fileRepository).delete(pending);
+        verify(subscriptionService).releaseQuota(OWNER, 1024L);
         verify(fileRepository, never()).save(any(FileEntity.class));
     }
 }

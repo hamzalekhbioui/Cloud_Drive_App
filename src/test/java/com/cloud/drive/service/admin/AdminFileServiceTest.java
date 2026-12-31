@@ -34,7 +34,7 @@ class AdminFileServiceTest {
     @Test
     void softDeleteAndRestore_areGlobalAndUpdateDeletedAt() {
         FileEntity file = file();
-        when(fileRepository.findById(7L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(7L)).thenReturn(Optional.of(file));
         when(fileRepository.save(any(FileEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         service.softDelete(7L);
@@ -46,7 +46,7 @@ class AdminFileServiceTest {
     @Test
     void purge_removesBlobSharesAndFile() {
         FileEntity file = file();
-        when(fileRepository.findById(7L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(7L)).thenReturn(Optional.of(file));
 
         service.purge(7L);
 
@@ -59,7 +59,7 @@ class AdminFileServiceTest {
     void purge_recordsExactlyOneAuditRowBeforeMutation() {
         FileEntity file = file();
         AdminPrincipal admin = new AdminPrincipal(1L, "admin@example.com", "Admin");
-        when(fileRepository.findById(7L)).thenReturn(Optional.of(file));
+        when(fileRepository.lockAvailableFile(7L)).thenReturn(Optional.of(file));
 
         service.purge(7L, admin, "10.0.0.1");
 
@@ -70,7 +70,7 @@ class AdminFileServiceTest {
 
     @Test
     void missingFile_isRejected() {
-        when(fileRepository.findById(7L)).thenReturn(Optional.empty());
+        when(fileRepository.lockAvailableFile(7L)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.purge(7L))
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("File not found");

@@ -15,8 +15,33 @@ import org.springframework.data.domain.Pageable;
 
 public interface FileRepository extends JpaRepository<FileEntity, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT f FROM FileEntity f WHERE f.id = :id AND f.status = 'PENDING'")
+    @Query("SELECT f FROM FileEntity f WHERE f.id = :id AND f.status = 'PENDING' AND f.cleanupClaimedAt IS NULL")
     Optional<FileEntity> lockPendingUpload(@Param("id") Long id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT f FROM FileEntity f WHERE f.id = :id AND f.cleanupClaimedAt IS NULL")
+    Optional<FileEntity> lockAvailableFile(@Param("id") Long id);
+
+    @Query(value = "SELECT * FROM files WHERE id = :id FOR UPDATE SKIP LOCKED", nativeQuery = true)
+    Optional<FileEntity> lockCleanupCandidate(@Param("id") Long id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT f FROM FileEntity f WHERE f.id = :id AND f.cleanupClaimedAt = :claimedAt")
+    Optional<FileEntity> lockCleanupClaim(@Param("id") Long id, @Param("claimedAt") LocalDateTime claimedAt);
+
+    @Query("""
+            SELECT f.id FROM FileEntity f WHERE f.id > :after AND f.status = 'ACTIVE'
+              AND f.deletedAt < :cutoff AND f.cleanupClaimedAt IS NULL ORDER BY f.id
+            """)
+    List<Long> expiredTrashIds(@Param("after") long after, @Param("cutoff") LocalDateTime cutoff, Pageable page);
+
+    @Query("""
+            SELECT f.id FROM FileEntity f WHERE f.id > :after AND
+              ((f.status = 'PENDING' AND f.uploadExpiresAt < :cutoff AND f.cleanupClaimedAt IS NULL)
+                OR f.cleanupClaimedAt < :retryBefore) ORDER BY f.id
+            """)
+    List<Long> expiredUploadAndRetryIds(@Param("after") long after, @Param("cutoff") LocalDateTime cutoff,
+                                        @Param("retryBefore") LocalDateTime retryBefore, Pageable page);
 
     @Query("""
             SELECT f FROM FileEntity f
@@ -45,6 +70,7 @@ public interface FileRepository extends JpaRepository<FileEntity, Long> {
             SELECT f FROM FileEntity f
             WHERE f.userId = :userId
               AND f.deletedAt IS NOT NULL
+              AND f.cleanupClaimedAt IS NULL
               AND f.status = 'ACTIVE'
               AND (:query = '' OR LOWER(f.originalFileName) LIKE LOWER(CONCAT('%', :query, '%')))
             """)
@@ -83,11 +109,9 @@ public interface FileRepository extends JpaRepository<FileEntity, Long> {
                                      Pageable pageable);
 
     // ── existing queries ────────────────────────────────────────────────────
-    List<FileEntity> findByDeletedAtBeforeAndStatusNot(LocalDateTime cutoff, String status);
 
     /** PENDING uploads for a user (used during the two-phase direct upload handshake). */
     List<FileEntity> findByUserIdAndStatusAndDeletedAtIsNull(String userId, String status);
-    List<FileEntity> findByStatusAndUploadExpiresAtBefore(String status, LocalDateTime cutoff);
 
     // ── analytics queries ───────────────────────────────────────────────────
 

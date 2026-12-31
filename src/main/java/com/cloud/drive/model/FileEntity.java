@@ -29,6 +29,7 @@ public class FileEntity {
     private String status = "ACTIVE";
     private LocalDateTime deletedAt;
     private LocalDateTime uploadExpiresAt;
+    private LocalDateTime cleanupClaimedAt;
 
     public FileEntity() {}
 
@@ -72,4 +73,6 @@ public class FileEntity {
 
     public LocalDateTime getUploadExpiresAt() { return uploadExpiresAt; }
     public void setUploadExpiresAt(LocalDateTime uploadExpiresAt) { this.uploadExpiresAt = uploadExpiresAt; }
+    public LocalDateTime getCleanupClaimedAt() { return cleanupClaimedAt; }
+    public void setCleanupClaimedAt(LocalDateTime cleanupClaimedAt) { this.cleanupClaimedAt = cleanupClaimedAt; }
 }

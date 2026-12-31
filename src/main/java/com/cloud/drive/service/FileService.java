@@ -47,7 +47,6 @@ public class FileService {
     private final FolderRepository folderRepository;
     private final TeamMemberRepository teamMemberRepository;
     private final SubscriptionService subscriptionService;
-    private final UploadCompensationService uploadCompensationService;
     private final MultipartUploadTransactions multipartUploads;
 
     public FileService(BlobStorageService blobStorageService,
@@ -56,7 +55,6 @@ public class FileService {
                        FolderRepository folderRepository,
                        TeamMemberRepository teamMemberRepository,
                        SubscriptionService subscriptionService,
-                       UploadCompensationService uploadCompensationService,
                        MultipartUploadTransactions multipartUploads) {
         this.blobStorageService = blobStorageService;
         this.storageService = storageService;
@@ -64,7 +62,6 @@ public class FileService {
         this.folderRepository = folderRepository;
         this.teamMemberRepository = teamMemberRepository;
         this.subscriptionService = subscriptionService;
-        this.uploadCompensationService = uploadCompensationService;
         this.multipartUploads = multipartUploads;
     }
 
@@ -168,7 +165,7 @@ public class FileService {
      * Phase 2 — client tells us it finished uploading; we verify the blob's actual
      * size matches the declared size (anti-forgery) and finalize the record atomically.
      */
-    @Transactional
+    @Transactional(noRollbackFor = RejectedUpload.class)
     public FileResponseDto commitUpload(Long fileId, String userId) {
         FileEntity f = authorize(fileId, userId, FileAction.COMMIT);
         if (!STATUS_PENDING.equals(f.getStatus())) {
@@ -184,11 +181,14 @@ public class FileService {
             } catch (RuntimeException cleanupFailure) {
                 log.error("Failed to delete rejected upload blob {}", f.getBlobFileName(), cleanupFailure);
             }
-            uploadCompensationService.rejectPendingUpload(
-                    f.getId(), f.getUserId(), f.getSize() == null ? 0 : f.getSize());
-            throw ex;
+            // Compensate in the transaction holding the file lock. A separate transaction
+            // would wait on this row. Only a completed rejection is allowed to commit.
+            fileRepository.delete(f);
+            releaseReservedQuota(f);
+            throw new RejectedUpload(ex);
         }
         f.setStatus(STATUS_ACTIVE);
+        f.setUploadExpiresAt(null);
         f.setUrl(storageService.createReadUrl(f.getBlobFileName(), false, Duration.ofMinutes(15)));
         FileResponseDto dto = mapToDto(fileRepository.save(f));
         return dto;
@@ -205,12 +205,13 @@ public class FileService {
         releaseReservedQuota(file);
     }
 
-    @Transactional
-    public void expirePendingUpload(FileEntity file) {
-        if (!STATUS_PENDING.equals(file.getStatus())) return;
-        storageService.delete(file.getBlobFileName());
-        fileRepository.delete(file);
-        releaseReservedQuota(file);
+    private static final class RejectedUpload extends ApiException {
+        RejectedUpload(RuntimeException cause) {
+            super(cause instanceof ApiException ? cause.getMessage() : "An unexpected error occurred",
+                    cause instanceof ApiException api ? api.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR);
+            initCause(cause);
+            if (!(cause instanceof ApiException)) log.error("Upload verification failed", cause);
+        }
     }
 
     private void releaseReservedQuota(FileEntity file) {
@@ -286,12 +287,6 @@ public class FileService {
         permanentlyDeleteEntity(file);
     }
 
-    @Transactional
-    public void purgeExpiredTrash(FileEntity file) {
-        if (file.getDeletedAt() == null || STATUS_PENDING.equals(file.getStatus())) return;
-        permanentlyDeleteEntity(file);
-    }
-
     private void permanentlyDeleteEntity(FileEntity file) {
         blobStorageService.deleteFile(file.getBlobFileName());
         fileRepository.delete(file);
@@ -332,7 +327,10 @@ public class FileService {
     // ── private helpers ────────────────────────────────────────────────────
 
     private FileEntity authorize(Long fileId, String userId, FileAction action) {
-        FileEntity file = fileRepository.findById(fileId)
+        var available = action == FileAction.READ
+                ? fileRepository.findById(fileId).filter(f -> f.getCleanupClaimedAt() == null)
+                : fileRepository.lockAvailableFile(fileId);
+        FileEntity file = available
                 .orElseThrow(() -> new ApiException("File not found", HttpStatus.NOT_FOUND));
         boolean owner = userId.equals(file.getUserId());
         TeamMember membership = owner || file.getTeamId() == null ? null
