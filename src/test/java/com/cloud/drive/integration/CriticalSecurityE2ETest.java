@@ -1,6 +1,7 @@
 package com.cloud.drive.integration;
 
 import com.azure.storage.blob.BlobServiceClient;
+import com.cloud.drive.dto.folder.UpdateFolderRequest;
 import com.cloud.drive.exception.ApiException;
 import com.cloud.drive.model.FileEntity;
 import com.cloud.drive.repository.FileRepository;
@@ -9,6 +10,7 @@ import com.cloud.drive.security.admin.AdminPrincipal;
 import com.cloud.drive.service.FileCleanupService;
 import com.cloud.drive.service.FilePurgeService;
 import com.cloud.drive.service.FileService;
+import com.cloud.drive.service.FolderService;
 import com.cloud.drive.service.SubscriptionService;
 import com.cloud.drive.service.admin.AdminBillingService;
 import com.cloud.drive.service.admin.AdminFileService;
@@ -56,6 +58,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -127,6 +130,7 @@ class CriticalSecurityE2ETest {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private FileRepository fileRepository;
     @Autowired private FileService fileService;
+    @Autowired private FolderService folderService;
     @Autowired private AdminFileService adminFiles;
     @Autowired private FileCleanupService cleanup;
     @Autowired private FilePurgeService filePurgeService;
@@ -143,7 +147,7 @@ class CriticalSecurityE2ETest {
 
     @BeforeEach
     void resetDatabase() {
-        jdbcTemplate.execute("TRUNCATE TABLE users, files, teams, subscriptions, admin_audit_log RESTART IDENTITY CASCADE");
+        jdbcTemplate.execute("TRUNCATE TABLE users, files, folders, teams, subscriptions, admin_audit_log RESTART IDENTITY CASCADE");
     }
 
     @Test
@@ -203,10 +207,116 @@ class CriticalSecurityE2ETest {
     }
 
     @Test
+    void folderMovesValidateTheFullAncestryAndAllowReturningToRoot() throws Exception {
+        String owner = register("tree@example.com");
+        long root = createFolder(owner, "root", null);
+        long child = createFolder(owner, "child", root);
+        long leaf = createFolder(owner, "leaf", child);
+        for (long target : new long[]{root, child, leaf}) {
+            mockMvc.perform(patch("/api/folders/{id}", root).header("Authorization", bearer(owner))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("name", "invalid", "parentId", target))))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(jdbcTemplate.queryForObject("SELECT name FROM folders WHERE id=?", String.class, root))
+                .isEqualTo("root");
+        mockMvc.perform(patch("/api/folders/{id}", child).header("Authorization", bearer(owner))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"detached\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/folders/{id}", root).header("Authorization", bearer(owner))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("name", "moved", "parentId", leaf))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.parentId").value(leaf));
+    }
+
+    @Test
+    void existingCyclesAndCrossOwnerAncestorsRejectNewChildrenAndMoves() throws Exception {
+        String owner = register("cycle@example.com");
+        long root = createFolder(owner, "root", null);
+        long child = createFolder(owner, "child", root);
+        long other = createFolder(owner, "other", null);
+        String request = objectMapper.writeValueAsString(Map.of("name", "new", "parentId", child));
+        jdbcTemplate.update("UPDATE folders SET parent_id=? WHERE id=?", child, root);
+        mockMvc.perform(post("/api/folders").header("Authorization", bearer(owner))
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isConflict());
+        mockMvc.perform(patch("/api/folders/{id}", other).header("Authorization", bearer(owner))
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isConflict());
+        jdbcTemplate.update("UPDATE folders SET parent_id=NULL, user_id='other@example.com' WHERE id=?", root);
+        mockMvc.perform(patch("/api/folders/{id}", other).header("Authorization", bearer(owner))
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isForbidden());
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM folders", Long.class)).isEqualTo(3);
+    }
+
+    @Test
+    void teamMovesUseTheTeamBoundaryAcrossDifferentFolderCreators() {
+        String admin = "admin@example.com";
+        jdbcTemplate.update("INSERT INTO teams(id, name, owner_email) VALUES (10, 'team', 'owner@example.com')");
+        jdbcTemplate.update("""
+                INSERT INTO team_members(team_id, user_email, role, status) VALUES
+                (10, ?, 'ADMIN', 'ACTIVE'), (10, 'member@example.com', 'MEMBER', 'ACTIVE')
+                """, admin);
+        jdbcTemplate.update("""
+                INSERT INTO folders(id, name, user_id, team_id, parent_id) VALUES
+                (1, 'root', 'owner@example.com', 10, NULL), (2, 'child', 'member@example.com', 10, 1),
+                (3, 'other', 'owner@example.com', 10, NULL), (4, 'outside', 'admin@example.com', 11, NULL)
+                """);
+        assertThat(folderService.update(3L, admin, moveFolder("other", 2)).getParentId()).isEqualTo(2);
+        assertThatThrownBy(() -> folderService.update(1L, admin, moveFolder("root", 3)))
+                .isInstanceOf(ApiException.class).hasMessageContaining("descendants");
+        assertThatThrownBy(() -> folderService.update(1L, admin, moveFolder("root", 4)))
+                .isInstanceOf(ApiException.class).hasMessageContaining("outside");
+        assertThatThrownBy(() -> folderService.update(3L, "member@example.com", moveFolder("other", 1)))
+                .isInstanceOf(ApiException.class).hasMessageContaining("Insufficient permissions");
+    }
+
+    @Test
+    void opposingMovesWaitForTheFirstCommitAndThenRejectTheCycle() throws Exception {
+        String email = "moves@example.com";
+        String token = register(email);
+        long a = createFolder(token, "a", null);
+        long b = createFolder(token, "b", null);
+        var tx = new TransactionTemplate(transactionManager);
+        var secondPid = new CompletableFuture<Integer>();
+        var second = tx.execute(first -> {
+            folderService.update(a, email, moveFolder("a", b));
+            var pending = CompletableFuture.runAsync(() -> tx.executeWithoutResult(next -> {
+                secondPid.complete(jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                folderService.update(b, email, moveFolder("b", a));
+            }));
+            int pid = secondPid.orTimeout(10, TimeUnit.SECONDS).join();
+            // Observe the database lock rather than assuming the two requests overlapped.
+            await().pollInSameThread().atMost(10, TimeUnit.SECONDS).until(() -> Boolean.TRUE.equals(
+                    jdbcTemplate.queryForObject("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", Boolean.class, pid)));
+            return pending;
+        });
+        assertThatThrownBy(() -> second.get(10, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(ApiException.class).hasStackTraceContaining("descendants");
+        assertThat(jdbcTemplate.queryForObject("SELECT parent_id FROM folders WHERE id=?", Long.class, a)).isEqualTo(b);
+        assertThat(jdbcTemplate.queryForObject("SELECT parent_id FROM folders WHERE id=?", Long.class, b)).isNull();
+    }
+
+    private UpdateFolderRequest moveFolder(String name, long parentId) {
+        UpdateFolderRequest request = new UpdateFolderRequest();
+        request.setName(name);
+        request.setParentId(parentId);
+        return request;
+    }
+
+    private long createFolder(String token, String name, Long parentId) throws Exception {
+        var body = parentId == null ? Map.of("name", name) : Map.of("name", name, "parentId", parentId);
+        return json(mockMvc.perform(post("/api/folders").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isCreated()).andReturn()).get("id").asLong();
+    }
+
+    @Test
     void directUploadRunsRealMigrationsAndRoundTripsThroughAzurite() throws Exception {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1",
-                String.class)).isEqualTo("19");
+                String.class)).isEqualTo("20");
         assertThat(jdbcTemplate.queryForList(
                 "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'", String.class))
                 .contains("idx_files_user_active_created_id", "idx_files_user_starred_created_id",
