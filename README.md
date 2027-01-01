@@ -30,3 +30,11 @@ Downgrades preserve existing files, storage usage, teams and members. New upload
 
 Rate limits refresh at the term deadline or within five minutes. Admin changes invalidate the affected user's bucket on the API instance handling the change as soon as the transaction commits.
 
+## Folder hierarchy and upgrades
+
+Use the folder API to change parents. It checks every ancestor and serializes changes within each personal or team tree. A null parent places the folder at the root. PostgreSQL rejects deletion while any subfolder or file, including a trashed file, still references the folder. Move those items first.
+
+Flyway V20 checks existing links while writes to `folders` and `files` are blocked. Allow time for this check when upgrading a large database. A missing parent, missing folder, ownership or team mismatch, or cycle stops the migration without changing user data.
+
+If V20 stops, inspect the reported row and follow its parent links. For a cycle, the reported folder may be below the loop. Confirm the intended destination with the owner, correct the affected reference in the same scope, then retry startup. A null `parent_id` or `folder_id` means the root of that scope.
+

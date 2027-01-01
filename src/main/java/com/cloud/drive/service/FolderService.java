@@ -10,7 +10,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 
 @Service
 public class FolderService {
@@ -25,7 +28,8 @@ public class FolderService {
     @Transactional
     public FolderResponse create(String email, CreateFolderRequest request) {
         authorizeScope(email, request.getTeamId(), false);
-        validateParent(email, request.getTeamId(), request.getParentId());
+        lockTree(email, request.getTeamId());
+        validateParent(email, request.getTeamId(), request.getParentId(), null);
         String name = request.getName().trim();
         if (name.isEmpty() || folderRepository.existsByUserIdAndTeamIdAndParentIdAndNameIgnoreCase(
                 email, request.getTeamId(), request.getParentId(), name)) {
@@ -46,29 +50,28 @@ public class FolderService {
 
     @Transactional
     public FolderResponse update(Long id, String email, UpdateFolderRequest request) {
-        Folder folder = authorizeFolder(id, email, true);
-        validateParent(email, folder.getTeamId(), request.getParentId());
-        if (id.equals(request.getParentId())) {
-            throw new ApiException("A folder cannot contain itself", HttpStatus.BAD_REQUEST);
+        // Read only immutable scope fields before waiting. Load the current folder
+        // and its proposed ancestry after acquiring the shared tree lock.
+        FolderRepository.Scope scope = folderRepository.findScopeById(id)
+                .orElseThrow(() -> new ApiException("Folder not found", HttpStatus.NOT_FOUND));
+        if (!email.equals(scope.getUserId())) {
+            if (scope.getTeamId() == null) throw new ApiException("Access denied", HttpStatus.FORBIDDEN);
+            authorizeScope(email, scope.getTeamId(), true);
         }
+        lockTree(scope.getUserId(), scope.getTeamId());
+        Folder folder = folderRepository.findById(id)
+                .orElseThrow(() -> new ApiException("Folder not found", HttpStatus.NOT_FOUND));
+        validateParent(folder.getUserId(), folder.getTeamId(), request.getParentId(), id);
         String name = request.getName().trim();
         if (name.isEmpty()) throw new ApiException("Folder name is required", HttpStatus.BAD_REQUEST);
         folder.setName(name); folder.setParentId(request.getParentId()); folder.setUpdatedAt(LocalDateTime.now());
         return toResponse(folderRepository.save(folder));
     }
 
-    private Folder authorizeFolder(Long id, String email, boolean mutate) {
-        Folder folder = folderRepository.findById(id)
-                .orElseThrow(() -> new ApiException("Folder not found", HttpStatus.NOT_FOUND));
-        if (!email.equals(folder.getUserId())) {
-            TeamMember member = folder.getTeamId() == null ? null : teamMemberRepository
-                    .findByTeamIdAndUserEmail(folder.getTeamId(), email)
-                    .filter(m -> "ACTIVE".equals(m.getStatus())).orElse(null);
-            if (member == null || (mutate && !"OWNER".equals(member.getRole()) && !"ADMIN".equals(member.getRole()))) {
-                throw new ApiException("Access denied", HttpStatus.FORBIDDEN);
-            }
-        }
-        return folder;
+    private void lockTree(String owner, Long teamId) {
+        var locked = teamId == null ? folderRepository.lockPersonalTree(owner)
+                : folderRepository.lockTeamTree(teamId);
+        if (locked.isEmpty()) throw new ApiException("Folder scope not found", HttpStatus.NOT_FOUND);
     }
 
     private void authorizeScope(String email, Long teamId, boolean mutate) {
@@ -82,13 +85,23 @@ public class FolderService {
         }
     }
 
-    private void validateParent(String email, Long teamId, Long parentId) {
-        if (parentId == null) return;
-        Folder parent = folderRepository.findById(parentId)
-                .orElseThrow(() -> new ApiException("Parent folder not found", HttpStatus.NOT_FOUND));
-        if ((teamId == null && (parent.getTeamId() != null || !email.equals(parent.getUserId())))
-                || (teamId != null && !teamId.equals(parent.getTeamId()))) {
-            throw new ApiException("Parent folder is outside the target scope", HttpStatus.FORBIDDEN);
+    private void validateParent(String owner, Long teamId, Long parentId, Long movingId) {
+        Set<Long> visited = new HashSet<>();
+        Long current = parentId;
+        while (current != null) {
+            if (current.equals(movingId)) {
+                throw new ApiException("A folder cannot be moved under itself or its descendants", HttpStatus.BAD_REQUEST);
+            }
+            if (!visited.add(current)) {
+                throw new ApiException("The parent hierarchy contains a cycle", HttpStatus.CONFLICT);
+            }
+            Folder ancestor = folderRepository.findById(current)
+                    .orElseThrow(() -> new ApiException("Parent folder not found", HttpStatus.NOT_FOUND));
+            if (!Objects.equals(teamId, ancestor.getTeamId())
+                    || (teamId == null && !owner.equals(ancestor.getUserId()))) {
+                throw new ApiException("Parent folder is outside the target scope", HttpStatus.FORBIDDEN);
+            }
+            current = ancestor.getParentId();
         }
     }
 
