@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -66,29 +68,51 @@ class FileServiceTest {
         return f;
     }
 
-    @Test
-    void uploadFile_persistsEntityWithFreshSasUrl() throws IOException {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(longs = 8L)
+    void uploadFile_reservesInRequestedScopeAndReturnsFreshSasUrl(Long teamId) throws IOException {
+        if (teamId != null) {
+            TeamMember member = new TeamMember();
+            member.setStatus("ACTIVE");
+            when(teamMemberRepository.findByTeamIdAndUserEmail(teamId, OWNER)).thenReturn(Optional.of(member));
+        }
         MockMultipartFile multipart = new MockMultipartFile(
                 "file", "report.pdf", "application/pdf", "%PDF-1.4\n%âãÏÓ\n".getBytes());
         when(blobStorageService.uploadFile(any(), anyString(), anyString())).thenReturn("https://blob/sas-url");
         when(multipartUploads.reserve(any())).thenReturn(42L);
         FileEntity uploaded = ownedFile();
+        uploaded.setTeamId(teamId);
         uploaded.setUrl("https://blob/sas-url");
         when(multipartUploads.activate(42L, uploaded.getUrl())).thenReturn(uploaded);
 
-        FileResponseDto dto = fileService.uploadFile(multipart, OWNER);
+        FileResponseDto dto = fileService.uploadFile(multipart, OWNER, teamId);
 
+        assertThat(dto.getTeamId()).isEqualTo(teamId);
         assertThat(dto.getOriginalFileName()).isEqualTo("report.pdf");
         assertThat(dto.getUrl()).isEqualTo("https://blob/sas-url");
         assertThat(dto.getType()).isEqualTo("application/pdf");
         verify(multipartUploads).reserve(argThat(fe ->
                 fe.getUserId().equals(OWNER)
+                        && java.util.Objects.equals(fe.getTeamId(), teamId)
                         && fe.getBlobFileName().startsWith(OWNER + "/")
                         && fe.getBlobFileName().endsWith(".pdf")
                         && fe.getOriginalFileName().equals("report.pdf")
                         && fe.getSize() == multipart.getSize()
                         && fe.getStatus().equals("PENDING")
                         && fe.getUploadExpiresAt().isAfter(fe.getCreatedAt())));
+    }
+
+    @Test
+    void pendingTeamMemberCannotReserveOrTransferMultipartUpload() {
+        TeamMember pending = new TeamMember();
+        pending.setStatus("PENDING");
+        when(teamMemberRepository.findByTeamIdAndUserEmail(8L, OWNER)).thenReturn(Optional.of(pending));
+        MockMultipartFile file = new MockMultipartFile("file", "team.txt", "text/plain", "text".getBytes());
+
+        assertThatThrownBy(() -> fileService.uploadFile(file, OWNER, 8L))
+                .isInstanceOf(ApiException.class).hasFieldOrPropertyWithValue("status", HttpStatus.FORBIDDEN);
+        verifyNoInteractions(multipartUploads, blobStorageService);
     }
 
     @Test

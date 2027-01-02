@@ -57,6 +57,13 @@ export const moveFile = (fileId: number, folderId: number | null) =>
 export const deleteFile = (fileId: number) => client.delete(`/files/${fileId}`)
 export const restoreFile = (fileId: number) => client.post(`/files/${fileId}/restore`)
 export const permanentlyDeleteFile = (fileId: number) => client.delete(`/files/${fileId}/permanent`)
+
+/** Wait for the whole batch so a late success is never retried as a failure. */
+export async function deleteBatch(ids: number[], remove: (id: number) => Promise<unknown>) {
+  const results = await Promise.allSettled(ids.map(id => remove(id)))
+  return new Set(ids.filter((_, index) => results[index].status === 'fulfilled'))
+}
+
 export const starFile = (fileId: number) => client.patch<FileItem>(`/files/${fileId}/star`)
 
 // ── two-phase direct-to-Azure upload ──────────────────────────────────────

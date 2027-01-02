@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { deleteFile, getMyFiles, starFile, uploadFile } from '../api/files'
+import { deleteBatch, deleteFile, getMyFiles, starFile, uploadFile } from '../api/files'
 import type { FileItem } from '../api/files'
 import Icon from '../components/Icon'
 import FileTile from '../components/FileTile'
@@ -19,6 +19,7 @@ export default function FilesPage() {
   const [view, setView] = useState<'grid' | 'list'>(() => (localStorage.getItem('view') as 'grid' | 'list') || 'grid')
   const [filter, setFilter] = useState<typeof TYPE_FILTERS[number]>('all')
   const [selected, setSelected] = useState<number[]>([])
+  const [deleting, setDeleting] = useState(false)
   const [previewFile, setPreviewFile] = useState<FileItem | null>(null)
   const [shareFileId, setShareFileId] = useState<number | null>(null)
   const [error, setError] = useState('')
@@ -55,12 +56,20 @@ export default function FilesPage() {
   }
 
   async function handleDelete(ids: number[]) {
-    if (!confirm(`Move ${ids.length} file${ids.length > 1 ? 's' : ''} to trash?`)) return
+    if (deleting || !confirm(`Move ${ids.length} file${ids.length > 1 ? 's' : ''} to trash?`)) return
+    setDeleting(true)
+    setError('')
     try {
-      await Promise.all(ids.map((id) => deleteFile(id)))
-      setFiles((prev) => prev.filter((f) => !ids.includes(f.id)))
-      setSelected([])
-    } catch { setError('Failed to delete.') }
+      const removed = await deleteBatch(ids, deleteFile)
+      setFiles(prev => prev.filter(file => !removed.has(file.id)))
+      setSelected(prev => prev.filter(id => !removed.has(id)))
+      if (removed.size < ids.length) {
+        setError(ids.length === 1 ? 'Could not move the file to trash.'
+          : `Could not move ${ids.length - removed.size} of ${ids.length} files to trash.`)
+      }
+    } finally {
+      setDeleting(false)
+    }
   }
 
   async function handleStar(id: number) {
@@ -120,13 +129,13 @@ export default function FilesPage() {
         </div>
       )}
 
-      {error && <div style={{ padding: 12, background: 'color-mix(in oklab, var(--danger) 10%, var(--surface))', color: 'var(--danger)', borderRadius: 10, marginBottom: 16, fontSize: 13 }}>{error}</div>}
+      {error && <div role="alert" style={{ padding: 12, background: 'color-mix(in oklab, var(--danger) 10%, var(--surface))', color: 'var(--danger)', borderRadius: 10, marginBottom: 16, fontSize: 13 }}>{error}</div>}
 
       {selected.length > 0 && (
         <div className="batch-bar">
           <span className="count">{selected.length} selected</span>
           <span className="divider" />
-          <button className="bbtn" onClick={() => handleDelete(selected)}><Icon name="trash" size={14} /> Delete</button>
+          <button className="bbtn" disabled={deleting} onClick={() => handleDelete(selected)}><Icon name="trash" size={14} /> Delete</button>
           <button className="bbtn close" onClick={() => setSelected([])}><Icon name="close" size={14} /></button>
         </div>
       )}

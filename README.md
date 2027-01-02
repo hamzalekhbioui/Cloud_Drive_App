@@ -38,3 +38,33 @@ Flyway V20 checks existing links while writes to `folders` and `files` are block
 
 If V20 stops, inspect the reported row and follow its parent links. For a cycle, the reported folder may be below the loop. Confirm the intended destination with the owner, correct the affected reference in the same scope, then retry startup. A null `parent_id` or `folder_id` means the root of that scope.
 
+## Regression tests and coverage
+
+Run the backend from the repository root with Docker available. Testcontainers starts isolated PostgreSQL and Azurite instances. The coverage profile runs the suite once and writes JaCoCo HTML, XML and CSV reports under `target/site/jacoco/`.
+
+```powershell
+.\mvnw.cmd -Pcoverage clean verify
+```
+
+On Linux or macOS use `./mvnw -Pcoverage clean verify`. For a test run without coverage, use the Maven `test` goal without the profile.
+
+Run the frontend suite from `frontend/`. Vitest includes application TypeScript and TSX files even when no test imports them. It excludes tests, setup files and type declarations.
+
+```sh
+npm ci
+npm run test:coverage
+```
+
+Open `target/site/jacoco/index.html` or `frontend/coverage/index.html` to inspect individual files. The frontend also writes `frontend/coverage/coverage-summary.json`. The CI workflow saves the reports as `backend-coverage` and `frontend-coverage` artifacts.
+
+### AUD-10 baseline
+
+These are local measurements with JDK 25 targeting Java 17 and Node.js 24. CI uses Java 17 and Node.js 22, so results can vary slightly. No numerical threshold is enforced.
+
+| Suite | Passing tests | Lines | Branches |
+| --- | ---: | ---: | ---: |
+| Backend · JaCoCo | 147 | 71.82% (2,008/2,796) | 50.20% (372/741) |
+| Frontend · Vitest V8 | 29 | 25.24% (358/1,418) | 22.39% (243/1,085) |
+
+The backend count includes 30 end-to-end cases and one migration test. The tests cover file permissions, share revocation, folder cycles, subscription enforcement, failed uploads, quota compensation and competing cleanup transactions. Frontend tests exercise individual share revocation, upload recovery and partial batch deletion, including retries and pagination.
+
