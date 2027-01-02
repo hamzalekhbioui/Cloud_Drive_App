@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getTrashFiles, restoreFile, permanentlyDeleteFile } from '../api/files'
+import { deleteBatch, getTrashFiles, restoreFile, permanentlyDeleteFile } from '../api/files'
 import type { FileItem } from '../api/files'
 import Icon from '../components/Icon'
 import { fileKind, fileExt, formatBytes, formatDate } from '../utils/files'
@@ -16,21 +16,23 @@ export default function TrashPage() {
   const [files, setFiles] = useState<FileItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [page, setPage] = useState(0)
-  const [hasMore, setHasMore] = useState(false)
+  const [nextPage, setNextPage] = useState<number | null>(0)
+  const [emptying, setEmptying] = useState(false)
 
   useEffect(() => {
     getTrashFiles()
-      .then(({ data }) => { setFiles(data.content); setHasMore(!data.last) })
+      .then(({ data }) => { setFiles(data.content); setNextPage(data.last ? null : 1) })
       .catch(() => setError('Failed to load trash.'))
       .finally(() => setLoading(false))
   }, [])
 
   async function loadMore() {
-    const next = page + 1
+    if (nextPage === null) return
     try {
-      const { data } = await getTrashFiles({ page: next })
-      setFiles((prev) => [...prev, ...data.content]); setPage(next); setHasMore(!data.last)
+      const { data } = await getTrashFiles({ page: nextPage })
+      setFiles(prev => nextPage === 0 ? data.content : [...prev, ...data.content])
+      setNextPage(data.last ? null : nextPage + 1)
+      if (nextPage === 0) setError('')
     } catch { setError('Failed to load more trash items.') }
   }
 
@@ -51,17 +53,35 @@ export default function TrashPage() {
 
   async function handleEmptyTrash() {
     if (!confirm('Permanently delete every file in trash? This cannot be undone.')) return
+    setEmptying(true)
+    setError('')
     try {
       let batch = files
+      let more = nextPage !== null
+      let attempted = 0
       while (batch.length > 0) {
-        await Promise.all(batch.map((f) => permanentlyDeleteFile(f.id)))
+        const removed = await deleteBatch(batch.map(file => file.id), permanentlyDeleteFile)
+        const failed = batch.filter(file => !removed.has(file.id))
+        attempted += batch.length
+        setFiles(failed)
+        setNextPage(more ? 0 : null)
+        if (failed.length) {
+          setError(`Could not permanently delete ${failed.length} of ${attempted} files. Emptying trash stopped.`)
+        }
+        if (!more) break
+        // Deletions shift the next items onto page zero. Never loop over a failed batch.
         const { data } = await getTrashFiles({ page: 0 })
         batch = data.content
+        more = !data.last
+        setFiles(batch)
+        setNextPage(more ? 1 : null)
+        if (failed.length) break
       }
-      setFiles([])
-      setPage(0)
-      setHasMore(false)
-    } catch { setError('Failed to empty trash.') }
+    } catch {
+      setError('Could not fetch the remaining files. Reload trash to continue.')
+    } finally {
+      setEmptying(false)
+    }
   }
 
   return (
@@ -76,6 +96,7 @@ export default function TrashPage() {
             className="btn"
             style={{ background: 'color-mix(in oklab, var(--danger) 12%, var(--surface))', color: 'var(--danger)', border: '1px solid color-mix(in oklab, var(--danger) 30%, transparent)' }}
             onClick={handleEmptyTrash}
+            disabled={emptying || nextPage === 0}
           >
             <Icon name="trash" size={14} /> Empty trash
           </button>
@@ -89,11 +110,11 @@ export default function TrashPage() {
         </div>
       )}
 
-      {error && <div style={{ padding: 12, background: 'color-mix(in oklab, var(--danger) 10%, var(--surface))', color: 'var(--danger)', borderRadius: 10, marginBottom: 16, fontSize: 13 }}>{error}</div>}
+      {error && <div role="alert" style={{ padding: 12, background: 'color-mix(in oklab, var(--danger) 10%, var(--surface))', color: 'var(--danger)', borderRadius: 10, marginBottom: 16, fontSize: 13 }}>{error}</div>}
 
       {loading ? (
         <div style={{ textAlign: 'center', padding: 40, color: 'var(--ink-3)' }}>Loading…</div>
-      ) : files.length === 0 ? (
+      ) : files.length === 0 ? !emptying && !error && (
         <div style={{ textAlign: 'center', padding: 80, color: 'var(--ink-3)' }}>
           <div style={{ fontFamily: 'var(--serif)', fontSize: 32, marginBottom: 8 }}>Trash is empty.</div>
           <div>Deleted files will appear here.</div>
@@ -123,6 +144,7 @@ export default function TrashPage() {
                     className="btn"
                     style={{ fontSize: 12, padding: '4px 10px', height: 'auto' }}
                     onClick={() => handleRestore(f.id)}
+                    disabled={emptying}
                   >
                     Restore
                   </button>
@@ -132,6 +154,7 @@ export default function TrashPage() {
                   className="icon-btn"
                   style={{ width: 28, height: 28, color: 'var(--danger)' }}
                   onClick={() => handlePermanentDelete(f.id)}
+                  disabled={emptying}
                   aria-label="Delete permanently"
                 >
                   <Icon name="trash" size={14} />
@@ -142,9 +165,11 @@ export default function TrashPage() {
         </div>
       )}
 
-      {hasMore && !loading && (
+      {nextPage !== null && !loading && (
         <div style={{ display: 'flex', justifyContent: 'center', marginTop: 24 }}>
-          <button className="btn" onClick={loadMore}>Load more</button>
+          <button className="btn" disabled={emptying} onClick={loadMore}>
+            {nextPage === 0 ? 'Reload trash' : 'Load more'}
+          </button>
         </div>
       )}
     </div>

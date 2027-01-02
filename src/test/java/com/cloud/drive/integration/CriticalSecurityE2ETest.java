@@ -19,6 +19,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -419,6 +422,25 @@ class CriticalSecurityE2ETest {
     }
 
     @Test
+    void contentMismatchRemovesOnlyTheRejectedBlobAndItsReservation() throws Exception {
+        String email = "mime@example.com";
+        String token = register(email);
+        UploadedFile keep = upload(token, "keep.png", PNG, null);
+        JsonNode pending = beginUpload(token, "wrong.pdf", PNG.length, null);
+        putBlob(pending.get("writeUrl").asText(), PNG, "application/pdf");
+        long id = pending.get("uploadId").asLong();
+
+        mockMvc.perform(post("/api/files/upload/{id}/commit", id).header("Authorization", bearer(token)))
+                .andExpect(status().isUnsupportedMediaType());
+
+        var container = blobServiceClient.getBlobContainerClient(CONTAINER_NAME);
+        assertThat(container.getBlobClient(pending.get("blobKey").asText()).exists()).isFalse();
+        assertThat(container.getBlobClient(keep.blobKey()).downloadContent().toBytes()).isEqualTo(PNG);
+        assertThat(fileRepository.findById(id)).isEmpty();
+        assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
+    }
+
+    @Test
     void adminPurgeImmediatelyReleasesOnlyTheOwnersPurgedBytes() throws Exception {
         String email = "purge@example.com";
         String token = register(email);
@@ -509,14 +531,24 @@ class CriticalSecurityE2ETest {
         assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(2L * PNG.length);
     }
 
-    @Test
-    void concurrentWorkersCannotPurgeOrReleaseTheSameTrashTwice() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"TRASH", "PENDING"})
+    void concurrentWorkersCannotPurgeOrReleaseTheSameFileTwice(String scenario) throws Exception {
         String email = "workers@example.com";
         String token = register(email);
-        UploadedFile trash = upload(token, "old.png", PNG, null);
+        boolean pending = scenario.equals("PENDING");
+        UploadedFile target;
+        if (pending) {
+            JsonNode reservation = beginUpload(token, "pending.png", PNG.length, null);
+            putBlob(reservation.get("writeUrl").asText(), PNG, "image/png");
+            target = new UploadedFile(reservation.get("uploadId").asLong(), reservation.get("blobKey").asText());
+            jdbcTemplate.update("UPDATE files SET upload_expires_at = now() - interval '1 day' WHERE id = ?", target.id());
+        } else {
+            target = upload(token, "old.png", PNG, null);
+            jdbcTemplate.update("UPDATE files SET deleted_at = now() - interval '31 days' WHERE id = ?", target.id());
+        }
         UploadedFile keep = upload(token, "recent.png", PNG, null);
         fileService.deleteFile(keep.id(), email);
-        jdbcTemplate.update("UPDATE files SET deleted_at = now() - interval '31 days' WHERE id = ?", trash.id());
 
         CountDownLatch deleting = new CountDownLatch(1);
         CountDownLatch resume = new CountDownLatch(1);
@@ -525,31 +557,39 @@ class CriticalSecurityE2ETest {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             deleting.countDown();
             assertThat(resume.await(15, TimeUnit.SECONDS)).isTrue();
-            storage.delete(trash.blobKey());
+            storage.delete(target.blobKey());
             return null;
-        }).when(delayed).delete(trash.blobKey());
+        }).when(delayed).delete(target.blobKey());
         FileCleanupService worker = new FileCleanupService(fileRepository, filePurgeService, delayed, transactionManager);
-        CompletableFuture<Void> first = CompletableFuture.runAsync(worker::cleanupExpiredTrash);
+        CompletableFuture<Void> first = CompletableFuture.runAsync(
+                pending ? worker::cleanupExpiredUploads : worker::cleanupExpiredTrash);
         try {
             assertThat(deleting.await(10, TimeUnit.SECONDS)).isTrue();
             cleanup.cleanupExpiredTrash();
             cleanup.cleanupExpiredUploads();
-            assertThatThrownBy(() -> fileService.restoreFile(trash.id(), email))
-                    .isInstanceOf(ApiException.class);
-            assertThatThrownBy(() -> adminFiles.purge(trash.id()))
+            if (pending) {
+                assertThatThrownBy(() -> fileService.commitUpload(target.id(), email))
+                        .isInstanceOf(ApiException.class).hasMessage("File not found");
+                assertThatThrownBy(() -> fileService.cancelUpload(target.id(), email))
+                        .isInstanceOf(ApiException.class).hasMessage("File not found");
+            } else {
+                assertThatThrownBy(() -> fileService.restoreFile(target.id(), email))
+                        .isInstanceOf(ApiException.class).hasMessage("File not found");
+            }
+            assertThatThrownBy(() -> adminFiles.purge(target.id()))
                     .isInstanceOf(ApiException.class).hasMessage("File not found");
             assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(2L * PNG.length);
             assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
-                    .getBlobClient(trash.blobKey()).exists()).isTrue();
+                    .getBlobClient(target.blobKey()).exists()).isTrue();
         } finally {
             resume.countDown();
             first.get(10, TimeUnit.SECONDS);
         }
-        assertThat(fileRepository.findById(trash.id())).isEmpty();
+        assertThat(fileRepository.findById(target.id())).isEmpty();
         assertThat(fileRepository.findById(keep.id())).isPresent();
         assertThat(subscriptionService.getStorageUsedBytes(email)).isEqualTo(PNG.length);
         assertThat(blobServiceClient.getBlobContainerClient(CONTAINER_NAME)
-                .getBlobClient(trash.blobKey()).exists()).isFalse();
+                .getBlobClient(target.blobKey()).exists()).isFalse();
     }
 
     @Test
@@ -713,6 +753,43 @@ class CriticalSecurityE2ETest {
                 .andExpect(status().isUnauthorized());
 
         assertThat(fileRepository.findById(uploaded.id())).isPresent();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "uploader@example.com, MEMBER, ACTIVE, 200",
+            "owner@example.com, OWNER, ACTIVE, 200",
+            "admin@example.com, ADMIN, ACTIVE, 200",
+            "admin@example.com, ADMIN, PENDING, 403",
+            "member@example.com, MEMBER, ACTIVE, 403"
+    })
+    void renameAndMoveEnforceTeamPermissionsAndPersistOnlyAuthorizedChanges(
+            String email, String role, String membership, int expectedStatus) throws Exception {
+        String token = register(email);
+        jdbcTemplate.update("INSERT INTO teams(id, name, owner_email) VALUES (10, 'team', 'owner@example.com')");
+        jdbcTemplate.update("INSERT INTO team_members(team_id, user_email, role, status) VALUES (10, ?, ?, ?)",
+                email, role, membership);
+        jdbcTemplate.update("""
+                INSERT INTO folders(id, name, user_id, team_id) VALUES
+                (1, 'source', 'owner@example.com', 10), (2, 'destination', 'owner@example.com', 10),
+                (3, 'personal', ?, NULL)
+                """, email);
+        jdbcTemplate.update("""
+                INSERT INTO files(id, original_file_name, user_id, team_id, folder_id, status)
+                VALUES (42, 'before.txt', 'uploader@example.com', 10, 1, 'ACTIVE')
+                """);
+
+        mockMvc.perform(patch("/api/files/42/name").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"after.txt\"}"))
+                .andExpect(status().is(expectedStatus));
+        mockMvc.perform(patch("/api/files/42/folder").param("folderId", "2").header("Authorization", bearer(token)))
+                .andExpect(status().is(expectedStatus));
+        mockMvc.perform(patch("/api/files/42/folder").param("folderId", "3").header("Authorization", bearer(token)))
+                .andExpect(status().isForbidden());
+
+        FileEntity stored = fileRepository.findById(42L).orElseThrow();
+        assertThat(stored.getOriginalFileName()).isEqualTo(expectedStatus == 200 ? "after.txt" : "before.txt");
+        assertThat(stored.getFolderId()).isEqualTo(expectedStatus == 200 ? 2L : 1L);
     }
 
     @Test
@@ -879,6 +956,11 @@ class CriticalSecurityE2ETest {
                 "email", email,
                 "password", "Password123!"));
         JsonNode response = json(mockMvc.perform(post("/api/auth/register")
+                        // Independent test clients must not exhaust one shared guest rate-limit bucket.
+                        .with(request -> {
+                            request.setRemoteAddr("192.0.2." + (1 + Math.floorMod(email.hashCode(), 254)));
+                            return request;
+                        })
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
                 .andExpect(status().isOk()).andReturn());
